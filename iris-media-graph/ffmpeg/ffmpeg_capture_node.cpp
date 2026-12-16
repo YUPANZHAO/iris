@@ -3,6 +3,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -88,12 +89,28 @@ struct FFmpegCaptureNode::Session::Converter {
         swr_free(&resample);
     }
 
-    int Convert(const AVFrame& src, MediaType type, const AVFrame*& result) {
+    static void NormalizeJpegFormat(AVFrame& src) {
+        // The deprecated YUVJ layouts are ordinary planar YUV with full range.
+        switch (src.format) {
+        case AV_PIX_FMT_YUVJ420P: src.format = AV_PIX_FMT_YUV420P; break;
+        case AV_PIX_FMT_YUVJ422P: src.format = AV_PIX_FMT_YUV422P; break;
+        case AV_PIX_FMT_YUVJ444P: src.format = AV_PIX_FMT_YUV444P; break;
+        case AV_PIX_FMT_YUVJ440P: src.format = AV_PIX_FMT_YUV440P; break;
+        case AV_PIX_FMT_YUVJ411P: src.format = AV_PIX_FMT_YUV411P; break;
+        default: return;
+        }
+        src.color_range = AVCOL_RANGE_JPEG;
+    }
+
+    int Convert(AVFrame& src, MediaType type, const AVFrame*& result) {
         result = &src;
         const bool video = type == MediaType::VIDEO;
+        if (video) NormalizeJpegFormat(src);
         const int format = video ? int(NativeFormat(config.video_format))
                                  : int(NativeFormat(config.audio_format));
-        if (src.format == format) return 0;
+        const bool reduce_range = video && src.color_range == AVCOL_RANGE_JPEG &&
+                                  format != AV_PIX_FMT_RGB24;
+        if (src.format == format && !reduce_range) return 0;
         if (!dst) return AVERROR(ENOMEM);
         av_frame_unref(dst);
         dst->format = format;
@@ -101,14 +118,12 @@ struct FFmpegCaptureNode::Session::Converter {
         if (video) {
             dst->width = src.width;
             dst->height = src.height;
-            scale = sws_getCachedContext(scale, src.width, src.height,
-                static_cast<AVPixelFormat>(src.format), src.width, src.height,
-                NativeFormat(config.video_format), SWS_BILINEAR, nullptr, nullptr, nullptr);
-            if (!scale) return AVERROR(ENOSYS);
-            int ret = av_frame_get_buffer(dst, 0);
-            if (ret < 0) return ret;
-            return sws_scale(scale, src.data, src.linesize, 0, src.height,
-                             dst->data, dst->linesize);
+            // MJPEG cameras deliver full-range YUV. Preserve the input range
+            // metadata and normalize YUV output for the encoder and renderer.
+            dst->color_range = format == AV_PIX_FMT_RGB24 ? AVCOL_RANGE_JPEG : AVCOL_RANGE_MPEG;
+            if (!scale) scale = sws_alloc_context();
+            if (!scale) return AVERROR(ENOMEM);
+            return sws_scale_frame(scale, dst, &src);
         }
 
         dst->sample_rate = src.sample_rate;
@@ -228,6 +243,8 @@ struct FFmpegCaptureNode::Session::Input {
         }
         const std::pair<const char*, int> settings[] = {
             {"framerate", config.fps},
+            // DirectShow otherwise commonly delivers half a second of PCM at once.
+            {"audio_buffer_size", config.audio_device.empty() ? 0 : 20},
             {"sample_rate", config.sample_rate},
             {"channels", config.channels},
             {"sample_size", config.bits_per_sample},
@@ -241,6 +258,17 @@ struct FFmpegCaptureNode::Session::Input {
         int ret = avformat_open_input(&format, url.c_str(), device, &options);
         if (ret < 0) return ret;
         if (av_dict_count(options)) return AVERROR_OPTION_NOT_FOUND;
+        // DirectShow normally supplies complete stream parameters at open.
+        // Avoid replaying a burst of buffered audio after live stream probing.
+        bool probe = !format->nb_streams;
+        for (unsigned i = 0; i < format->nb_streams; ++i) {
+            const auto* p = format->streams[i]->codecpar;
+            if (p->codec_id == AV_CODEC_ID_NONE ||
+                (p->codec_type == AVMEDIA_TYPE_VIDEO && (!p->width || !p->height)) ||
+                (p->codec_type == AVMEDIA_TYPE_AUDIO && (!p->sample_rate || !p->ch_layout.nb_channels)))
+                probe = true;
+        }
+        if (!probe) return 0;
         return avformat_find_stream_info(format, nullptr);
     }
 
@@ -339,10 +367,29 @@ int FFmpegCaptureNode::Session::Capture() {
     if (ret < 0) return ret;
     if (!audio.ctx && !video.ctx) return AVERROR_STREAM_NOT_FOUND;
 
+    // DirectShow may queue microphone data while starting the camera. Only
+    // discard audio already waiting before Run returns, never wait for video.
+    bool have_packet = false;
+    if (audio.ctx && video.ctx && std::string_view(in.format->iformat->name) == "dshow") {
+        in.format->flags |= AVFMT_FLAG_NONBLOCK;
+        while (!stopped) {
+            ret = av_read_frame(in.format, in.packet);
+            if (ret == AVERROR(EAGAIN)) break;
+            if (ret < 0) return ret;
+            if (in.packet->stream_index != audio.index) {
+                have_packet = true;
+                break;
+            }
+            av_packet_unref(in.packet);
+        }
+        in.format->flags &= ~AVFMT_FLAG_NONBLOCK;
+    }
+
     started = true;
     startup.set_value(0);
     while (!stopped) {
-        ret = av_read_frame(in.format, in.packet);
+        ret = have_packet ? 0 : av_read_frame(in.format, in.packet);
+        have_packet = false;
         if (ret == AVERROR(EAGAIN)) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;

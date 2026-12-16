@@ -22,6 +22,7 @@ extern "C" const AVInputFormat* TestFindInputFormat(const char* name) {
 extern "C" int TestOpenInput(AVFormatContext** ctx, const char* url,
                              const AVInputFormat* fmt, AVDictionary** options) {
     const std::string device(url);
+    av_dict_set(options, "audio_buffer_size", nullptr, 0);
     if (device == "video=invalid:audio=tone") return AVERROR(EINVAL);
     const bool live = device == "video=live:audio=tone";
     assert(live || device == "video=pattern:audio=tone");

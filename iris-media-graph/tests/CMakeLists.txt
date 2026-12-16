@@ -36,3 +36,25 @@ add_test(NAME video_decode_filter COMMAND codec_test video)
 add_test(NAME audio_decode_filter COMMAND codec_test audio)
 add_test(NAME audio_resample COMMAND codec_test resample)
 set_tests_properties(video_decode_filter audio_decode_filter audio_resample PROPERTIES TIMEOUT 20)
+
+if(WIN32)
+    add_executable(video_audio_demo video_audio_demo.cpp)
+    target_include_directories(video_audio_demo PRIVATE ${FFMPEG_INCLUDE_DIR})
+    target_link_libraries(video_audio_demo PRIVATE iris_media_graph)
+    # Keep the demo runnable outside a shell with the FFmpeg bin directory on PATH.
+    get_filename_component(ffmpeg_prefix "${FFMPEG_INCLUDE_DIR}" DIRECTORY)
+    foreach(component avcodec avdevice avfilter avformat avutil swresample swscale openh264 opus x264 x265)
+        file(GLOB dlls "${ffmpeg_prefix}/bin/${component}*.dll")
+        list(APPEND demo_dlls ${dlls})
+    endforeach()
+    if(demo_dlls)
+        add_custom_command(TARGET video_audio_demo POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${demo_dlls}
+                    $<TARGET_FILE_DIR:video_audio_demo> VERBATIM)
+    endif()
+
+    add_executable(video_audio_graph_test video_audio_graph_test.cpp)
+    target_link_libraries(video_audio_graph_test PRIVATE capture_test_node iris_media_graph ole32)
+    add_test(NAME video_audio_graph COMMAND video_audio_graph_test)
+    set_tests_properties(video_audio_graph PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
+endif()

@@ -49,7 +49,8 @@ int main() {
     config.bits_per_sample = 16;
     assert(node.Run(config) == AVERROR_EXIT);
     assert(device == "video=Camera:audio=Microphone");
-    assert(settings.size() == 5);
+    assert(settings.size() == 6);
+    assert(settings.at("audio_buffer_size") == "20");
     assert(settings.at("video_size") == "1280x720");
     assert(settings.at("framerate") == "30");
     assert(settings.at("sample_rate") == "48000");
@@ -66,7 +67,7 @@ int main() {
     config = {};
     config.audio_device = "Mic";
     assert(node.Run(config) == AVERROR_EXIT);
-    assert(device == "audio=Mic" && settings.empty());
+    assert(device == "audio=Mic" && settings.size() == 1 && settings.at("audio_buffer_size") == "20");
     config.channels = -1;
     assert(node.Run(config) == AVERROR(EINVAL));
 }

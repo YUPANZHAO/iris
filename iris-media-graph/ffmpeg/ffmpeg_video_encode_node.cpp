@@ -1,7 +1,10 @@
 #include "ffmpeg_video_encode_node.h"
 #include "detail/codec.h"
 
+#include <condition_variable>
+#include <future>
 #include <string_view>
+#include <thread>
 
 extern "C" {
 #include <libavutil/imgutils.h>
@@ -18,10 +21,54 @@ struct FFmpegVideoEncodeNode::VideoEncoder final : Encoder {
     SwsContext* scale = nullptr;
     int64_t next_pts = 0;
 
+    // DirectShow can put the producer thread in a single-threaded COM apartment.
+    // Media Foundation needs a separate thread for its MTA from open through close.
+    std::thread worker;
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::packaged_task<int()> pending;
+    bool stopping = false;
+
     explicit VideoEncoder(const Config& config) : config(config) {}
     ~VideoEncoder() override {
+        if (worker.joinable()) {
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                stopping = true;
+            }
+            wake.notify_one();
+            worker.join();
+        }
         sws_freeContext(scale);
         av_frame_free(&source);
+    }
+
+    void Work() {
+        for (;;) {
+            std::packaged_task<int()> task;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                wake.wait(lock, [&] { return stopping || pending.valid(); });
+                if (stopping) break;
+                task = std::move(pending);
+            }
+            task();
+        }
+        avcodec_free_context(&ctx);
+    }
+
+    // The input port serializes calls. Keep callbacks on the producer thread.
+    template<class Fn>
+    int Invoke(Fn fn) {
+        if (!worker.joinable()) return fn();
+        std::packaged_task<int()> task(std::move(fn));
+        auto result = task.get_future();
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            pending = std::move(task);
+        }
+        wake.notify_one();
+        return result.get();
     }
 
     int Init() override {
@@ -30,7 +77,16 @@ struct FFmpegVideoEncodeNode::VideoEncoder final : Encoder {
             return AVERROR(EINVAL);
         if (!source) return AVERROR(ENOMEM);
         codec = Find(config.codec);
-        return codec ? 0 : AVERROR_ENCODER_NOT_FOUND;
+        if (!codec) return AVERROR_ENCODER_NOT_FOUND;
+        const std::string_view name = codec->name;
+        if (name == "h264_mf" || name == "hevc_mf") {
+            try {
+                worker = std::thread(&VideoEncoder::Work, this);
+            } catch (const std::system_error&) {
+                return AVERROR(EAGAIN);
+            }
+        }
+        return 0;
     }
 
     static const AVCodec* Find(VideoCodec format) {
@@ -65,6 +121,10 @@ struct FFmpegVideoEncodeNode::VideoEncoder final : Encoder {
         if (name == "libx264" || name == "libx265") {
             av_opt_set(ctx->priv_data, "preset", "veryfast", 0);
             av_opt_set(ctx->priv_data, "tune", "zerolatency", 0);
+        } else if (name == "libopenh264") {
+            ctx->profile = AV_PROFILE_H264_MAIN;
+            // OpenH264 requires frame skipping to enforce a live bitrate target.
+            av_opt_set_int(ctx->priv_data, "allow_skip_frames", 1, 0);
         } else if (mf) {
             ctx->pix_fmt = AV_PIX_FMT_NV12;
             av_opt_set_int(ctx->priv_data, "hw_encoding", try_hardware, 0);
@@ -88,6 +148,14 @@ struct FFmpegVideoEncodeNode::VideoEncoder final : Encoder {
     }
 
     int Process(const MediaPacketPtr& input, Packets& packets) override {
+        return Invoke([&] { return Encode(input, packets); });
+    }
+
+    int Drain(Packets& packets) override {
+        return Invoke([&] { return Encoder::Drain(packets); });
+    }
+
+    int Encode(const MediaPacketPtr& input, Packets& packets) {
         if (!input || input->type != MediaType::VIDEO || !input->payload)
             return AVERROR(EINVAL);
         auto info = std::get_if<VideoFrameParams>(&input->params);

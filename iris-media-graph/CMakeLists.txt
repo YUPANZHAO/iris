@@ -14,6 +14,12 @@ add_library(iris_media_graph STATIC
     ffmpeg/ffmpeg_video_decode_node.cpp
     ffmpeg/ffmpeg_audio_encode_node.cpp
     ffmpeg/ffmpeg_audio_decode_node.cpp)
+if(WIN32)
+    target_sources(iris_media_graph PRIVATE
+        render/windows_video_render_node.cpp
+        render/windows_audio_render_node.cpp)
+    target_link_libraries(iris_media_graph PRIVATE user32 gdi32 winmm)
+endif()
 set(media_libraries Threads::Threads)
 target_compile_features(iris_media_graph PUBLIC cxx_std_17)
 target_include_directories(iris_media_graph PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
