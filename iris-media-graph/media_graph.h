@@ -1,6 +1,9 @@
 #pragma once
 
 #include "media_memory.h"
+#include "media_utils.h"
+#include <mutex>
+#include <unordered_map>
 
 namespace iris::media_graph {
 
@@ -18,17 +21,23 @@ public:
     }
 
     void Link(std::shared_ptr<MediaPort> port) {
+        std::lock_guard<std::mutex> lock(link_mutex_);
         link_port_ = port;
     }
 
 protected:
     virtual void OnPacket(MediaPacketPtr packet) {
-        auto port = link_port_.lock();
-        if(port) port->PushPacket(std::move(packet));
+        std::shared_ptr<MediaPort> port;
+        {
+            std::lock_guard<std::mutex> lock(link_mutex_);
+            port = link_port_.lock();
+        }
+        if (port) port->PushPacket(std::move(packet));
     }
 
-protected:
+private:
     PortId id_;
+    std::mutex link_mutex_;
     std::weak_ptr<MediaPort> link_port_;
 };
 
@@ -39,15 +48,15 @@ using NodeId = std::string;
 class MediaNode {
 public:
     MediaNode(std::string name) : MediaNode(generate_uuid(), name) {}
-    MediaNode() : MediaNode("") { name = id_; }
+    MediaNode() : MediaNode("") { name_ = id_; }
     virtual ~MediaNode() {}
 
     NodeId      id()    const { return id_; }
     std::string name()  const { return name_; }
 
-    MediaPortPtr at(PortId id) {
+    MediaPortPtr port(PortId id) {
         auto iter = ports_.find(id);
-        return iter == ports_.end() ? nullptr : iter->second();
+        return iter == ports_.end() ? nullptr : iter->second;
     }
 
 private:
@@ -60,23 +69,24 @@ protected:
 protected:
     NodeId id_;
     std::string name_;
-    std::unorder_map<PortId, MediaPortPtr> ports_;
+    std::unordered_map<PortId, MediaPortPtr> ports_;
 };
 
 using MediaNodePtr = std::shared_ptr<MediaNode>;
 
 class MediaGraph : public MediaNode {
 public:
-    MediaNodePtr at(NodeId id) {
+    MediaNodePtr node(NodeId id) {
         auto iter = nodes_.find(id);
-        return iter == nodes_.end() ? nullptr : iter->second();
+        return iter == nodes_.end() ? nullptr : iter->second;
     }
 
+protected:
     void AddNode(MediaNodePtr node) { nodes_[node->id()] = node; }
     void RemoveNode(NodeId id)      { nodes_.erase(id); }
 
 protected:
-    std::unorder_map<NodeId, MediaNodePtr> nodes_;
+    std::unordered_map<NodeId, MediaNodePtr> nodes_;
 };
 
 } // namespace iris::media_graph
