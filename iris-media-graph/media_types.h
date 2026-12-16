@@ -35,19 +35,27 @@ struct VideoFrameParams {
 enum class AudioCodec {
     UNKNOW,
     PCMA,
+    PCMU,
 };
 
 enum class VideoCodec {
     UNKNOW,
     H264,
+    H265,
 };
 
 struct AudioEncodedParams {
     AudioCodec codec;
+    int sample_rate = 8000;
+    int channels = 1;
+    int64_t pts_us = kNoPts;
 };
 
 struct VideoEncodedParams {
     VideoCodec codec;
+    int64_t pts_us = kNoPts;
+    int64_t dts_us = kNoPts;
+    bool key_frame = false;
 };
 
 } // namespace iris::media_graph
