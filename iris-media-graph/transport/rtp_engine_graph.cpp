@@ -1,4 +1,5 @@
 #include "rtp_engine_graph.h"
+#include "rtp_depacketize_node.h"
 #include "rtp_session.h"
 
 #include <array>
@@ -22,11 +23,18 @@ class RtpEngineGraph::Stream final : public MediaNode {
 
     std::mutex mutex;
     std::unique_ptr<detail::RtpSession> session;
+    std::unique_ptr<RtpDepacketizeNode> depacketizer;
+    MediaPortPtr destination;
     bool publishing = false;
 
 public:
-    explicit Stream(std::unique_ptr<detail::RtpSession> session)
-        : MediaNode("RtpStream"), session(std::move(session)) {}
+    explicit Stream(std::unique_ptr<detail::RtpSession> session,
+                    std::unique_ptr<RtpDepacketizeNode> adapter = {})
+        : MediaNode("RtpStream"), session(std::move(session)),
+          depacketizer(std::move(adapter)) {
+        destination = depacketizer ? depacketizer->port("in") : output;
+        if (depacketizer) depacketizer->port("out")->Link(output);
+    }
 
     void Init(const std::shared_ptr<Stream>& self) {
         input = std::make_shared<Input>(self, false);
@@ -41,6 +49,8 @@ public:
     void Stop() {
         std::lock_guard<std::mutex> lock(mutex);
         session.reset();
+        destination.reset();
+        depacketizer.reset();
     }
 
     // One publisher preserves wire order. Release and synchronous feedback
@@ -60,7 +70,7 @@ public:
         while (session && !session->output.empty()) {
             auto out = std::move(session->output.front());
             session->output.pop_front();
-            auto port = out->type == MediaType::RTCP ? feedback : output;
+            auto port = out->type == MediaType::RTCP ? feedback : destination;
             lock.unlock();
             try {
                 port->PushPacket(std::move(out));
@@ -99,11 +109,45 @@ std::optional<RtpEngineGraph::SendPorts> RtpEngineGraph::RequestSendPorts(SendCo
     return SendPorts{stream->id(), stream->input, stream->output, stream->control, stream->feedback};
 }
 
+bool RtpEngineGraph::RegisterPayloadType(int payload_type, Codec codec, int channels) {
+    if (payload_type < 0 || payload_type > 127) return false;
+    if (auto audio = std::get_if<AudioCodec>(&codec)) {
+        if ((*audio != AudioCodec::PCMA && *audio != AudioCodec::PCMU) ||
+            channels < 1 || channels > 2) return false;
+    } else {
+        auto video = std::get<VideoCodec>(codec);
+        if ((video != VideoCodec::H264 && video != VideoCodec::H265) || channels != 1)
+            return false;
+    }
+    std::lock_guard<std::mutex> lock(registry_mutex_);
+    formats_[payload_type] = {codec, channels};
+    return true;
+}
+
 std::optional<RtpEngineGraph::ReceivePorts> RtpEngineGraph::RequestReceivePorts(ReceiveConfig c) {
-    if (!c.ssrc || c.payload_type < 0 || c.payload_type > 127 || c.clock_rate <= 0 ||
+    if (!c.ssrc || c.payload_type < 0 || c.payload_type > 127 || c.clock_rate < 0 ||
         c.local_ssrc == c.ssrc) return {};
+    std::optional<PayloadFormat> format;
+    {
+        std::lock_guard<std::mutex> lock(registry_mutex_);
+        auto it = formats_.find(c.payload_type);
+        if (it != formats_.end()) format = it->second;
+    }
+    std::unique_ptr<RtpDepacketizeNode> depacketizer;
+    if (format && std::holds_alternative<AudioCodec>(format->codec)) {
+        if (!c.clock_rate) c.clock_rate = 8000;
+        depacketizer = std::make_unique<RtpDepacketizeNode>(
+            std::get<AudioCodec>(format->codec), c.clock_rate, format->channels);
+    } else {
+        if (!c.clock_rate) c.clock_rate = 90000;
+        if (format) {
+            if (c.clock_rate != 90000) return {};
+            depacketizer = std::make_unique<RtpDepacketizeNode>(std::get<VideoCodec>(format->codec));
+        }
+    }
     while (!c.local_ssrc || c.local_ssrc == c.ssrc) c.local_ssrc = std::random_device{}();
-    auto stream = std::make_shared<Stream>(std::make_unique<detail::RtpReceiver>(c));
+    auto stream = std::make_shared<Stream>(std::make_unique<detail::RtpReceiver>(c),
+                                           std::move(depacketizer));
     Register(stream);
     return ReceivePorts{stream->id(), stream->input, stream->output, stream->control, stream->feedback};
 }

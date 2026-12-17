@@ -1,5 +1,4 @@
 #include "transport/rtp_engine_graph.h"
-#include "transport/rtp_depacketize_node.h"
 
 #undef NDEBUG
 #include <cassert>
@@ -103,20 +102,22 @@ void Encoded() {
         AudioEncodedParams{AudioCodec::PCMA, 8000, 1, 0}, std::vector<uint8_t>(160, 42)));
     assert(sink->packets.size() == 2);
     assert(Read(sink->packets[1], 4) - Read(sink->packets[0], 4) == 88);
-    auto rx = graph.RequestReceivePorts({123, 8, 321, 8000}).value();
-    RtpDepacketizeNode g711(AudioCodec::PCMA);
+    auto rx = graph.RequestReceivePorts({123, 8, 321}).value();
     auto decoded = std::make_shared<Sink>();
-    rx.media_out->Link(g711.port("in"));
-    g711.port("out")->Link(decoded);
+    rx.media_out->Link(decoded);
     for (auto& p : sink->packets) rx.rtp_in->PushPacket(p);
     assert(decoded->packets.size() == 2);
+    assert(decoded->packets[0]->type == MediaType::AUDIO);
+    assert(std::get<AudioEncodedParams>(decoded->packets[0]->params).codec == AudioCodec::PCMA);
     assert(std::get<AudioEncodedParams>(decoded->packets[1]->params).pts_us == 11000);
+    assert(!graph.RegisterPayloadType(128, VideoCodec::H264));
+    assert(!graph.RegisterPayloadType(96, VideoCodec::UNKNOW));
+    assert(!graph.RegisterPayloadType(96, AudioCodec::PCMA, 0));
     for (auto codec : {VideoCodec::H264, VideoCodec::H265}) {
         auto video = graph.RequestSendPorts({456, 96, 64}).value();
+        assert(graph.RegisterPayloadType(96, codec));
         auto receiver = graph.RequestReceivePorts({456, 96}).value();
-        RtpDepacketizeNode depacketizer(codec);
-        receiver.media_out->Link(depacketizer.port("in"));
-        depacketizer.port("out")->Link(decoded);
+        receiver.media_out->Link(decoded);
         decoded->packets.clear();
         sink->packets.clear();
         video.rtp_out->Link(sink);
@@ -133,8 +134,11 @@ void Encoded() {
             assert(codec == VideoCodec::H264 ? (Read(p, 12, 1) & 31) == 28 :
                                               (Read(p, 12, 1) >> 1) == 49);
             receiver.rtp_in->PushPacket(p);
+            if (i + 1 < sink->packets.size()) assert(decoded->packets.empty());
         }
         assert(decoded->packets.size() == 1);
+        assert(decoded->packets[0]->type == MediaType::VIDEO);
+        assert(std::get<VideoEncodedParams>(decoded->packets[0]->params).codec == codec);
         assert(std::get<VideoEncodedParams>(decoded->packets[0]->params).key_frame);
         auto result = decoded->packets.front()->payload;
         assert(result->size() == bytes.size());
@@ -155,6 +159,45 @@ void Encoded() {
         graph.ReleasePorts(receiver.id);
         graph.ReleasePorts(video.id);
     }
+}
+
+void ReassemblyAfterNack() {
+    RtpEngineGraph graph;
+    assert(graph.RegisterPayloadType(96, VideoCodec::H264));
+    auto tx = graph.RequestSendPorts({456, 96, 64}).value();
+    auto rx = graph.RequestReceivePorts({456, 96}).value();
+    auto wire = std::make_shared<Sink>();
+    auto video = std::make_shared<Sink>();
+    tx.rtp_out->Link(wire);
+    rx.rtcp_out->Link(tx.rtcp_in);
+    rx.media_out->Link(video);
+    std::vector<uint8_t> bytes{0, 0, 0, 1, 0x65};
+    bytes.resize(240, 0x45);
+    tx.media_in->PushPacket(Packet(MediaType::VIDEO, VideoEncodedParams{VideoCodec::H264, 0}, bytes));
+    const auto count = wire->packets.size();
+    assert(count >= 3);
+    rx.rtp_in->PushPacket(wire->packets[0]);
+
+    // Renegotiating the same PT for another source must not disrupt this frame.
+    assert(graph.RegisterPayloadType(96, AudioCodec::PCMU, 2));
+    auto audio_tx = graph.RequestSendPorts({789, 96}).value();
+    auto audio_rx = graph.RequestReceivePorts({789, 96, 321, 16000}).value();
+    auto audio = std::make_shared<Sink>();
+    audio_tx.rtp_out->Link(audio_rx.rtp_in);
+    audio_rx.media_out->Link(audio);
+    audio_tx.media_in->PushPacket(Packet(MediaType::AUDIO,
+        AudioEncodedParams{AudioCodec::PCMU, 16000, 2, 0}, {1, 2, 3, 4}));
+    assert(audio->packets.size() == 1);
+    auto params = std::get<AudioEncodedParams>(audio->packets[0]->params);
+    assert(params.codec == AudioCodec::PCMU && params.channels == 2 && params.sample_rate == 16000);
+
+    for (size_t i = 2; i < count; ++i) rx.rtp_in->PushPacket(wire->packets[i]);
+    assert(video->packets.empty() && wire->packets.size() == count + 1);
+    rx.rtp_in->PushPacket(wire->packets.back());
+    assert(video->packets.size() == 1);
+    auto result = video->packets.front()->payload;
+    assert(result->size() == bytes.size());
+    assert(std::memcmp(result->data(), bytes.data(), bytes.size()) == 0);
 }
 
 void Lifecycle() {
@@ -199,5 +242,6 @@ void Lifecycle() {
 int main() {
     Loopback();
     Encoded();
+    ReassemblyAfterNack();
     Lifecycle();
 }

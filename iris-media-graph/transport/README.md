@@ -59,23 +59,29 @@ b.receive_out->Link(rx.rtp_in);
 
 ```cpp
 RtpEngineGraph graph;
+graph.RegisterPayloadType(96, VideoCodec::H264);
 auto tx = graph.RequestSendPorts({1234, 96, 1200}).value();
 auto rx = graph.RequestReceivePorts({1234, 96, 5678}).value();
-RtpDepacketizeNode video(VideoCodec::H264);
 
 encoder.port("out")->Link(tx.media_in);
 tx.rtp_out->Link(rx.rtp_in);
 tx.rtcp_out->Link(rx.rtcp_in);
 rx.rtcp_out->Link(tx.rtcp_in);
-rx.media_out->Link(video.port("in"));
-video.port("out")->Link(decoder.port("in"));
+rx.media_out->Link(decoder.port("in"));
 ```
 
 - 网络包使用 `MediaType::RTP` 或 `MediaType::RTCP` 和 `DatagramParams{}`，每个 `MediaBuffer` 存一份完整数据报。
 - `media_in` 可直接接收带微秒 PTS 的 G.711 编码数据或 H.264/H.265 Annex B 访问单元。最大包长包含 RTP 头。G.711 按完整采样切分，视频由 WebRTC 分包。
 - 其他负载使用 `MediaType::RTP_PAYLOAD` 和 `RtpPayloadParams{timestamp, marker}`，时间戳使用 RTP 时钟单位。每次输入对应一个包，超长负载会丢弃。自定义载荷的分片规则由上游定义。
-- `media_out` 输出去掉 RTP 头、扩展和填充的有序负载，保留时间戳、标记位和序号。PT 与编码格式的对应关系由外部提供。可按需连接 `RtpDepacketizeNode` 还原视频访问单元或 G.711 编码包。接收端的 `clock_rate` 用于抖动统计，G.711 常用 8000。
+- 在申请接收端口前，使用 `RegisterPayloadType(pt, codec)` 登记协商好的动态 PT。音频可用第三个参数指定声道数，默认单声道。PT 0 和 8 已分别预设为 PCMU 和 PCMA。重新登记只影响之后申请的接收端口。
+- 每路已登记的接收流在图内独立完成重组。`media_out` 直接输出 H.264/H.265 Annex B 完整访问单元或 G.711 编码包，PTS 从零开始。接收时钟默认视频 90000 Hz、音频 8000 Hz。未登记的 PT 仍输出 `RTP_PAYLOAD`，保留时间戳、标记位和序号。
 - RTCP 支持 SR、RR、SDES CNAME 和单独发送的 Generic NACK。重传使用原 SSRC 和序号，无独立 RTX 流。默认缓存最近 512 个发送包。接收端发现缺包后最多等待 200 ms，每 50 ms 重试一次。关闭 `nack` 时直接跳过缺口。
+
+## Windows 音视频回环示例
+
+启用 `IRIS_MEDIA_GRAPH_TESTS` 和 `IRIS_MEDIA_GRAPH_RTP` 后，构建 `video_audio_demo`。先用 `video_audio_demo --list` 查看设备编号，再用 `video_audio_demo --test 0 0 h264` 运行 3 秒静音测试。两个数字分别选择摄像头和麦克风，视频编码也可以改为 `h265`。去掉 `--test` 可持续预览并播放麦克风声音，建议佩戴耳机。
+
+音频和视频各自使用一对由系统分配的 `127.0.0.1` UDP 端口传输 RTP，另各用一对端口双向传输 RTCP。编码器输出经 `RtpEngineGraph` 分包，`IOTransportGraph` 从本机另一端口接收后送回 RTP 接收端。图内的 `RtpDepacketizeNode` 还原码流，`media_out` 直接连接解码器。测试模式会输出两路收到的 RTP 包数、渲染帧数和音频采样数。关闭 `IRIS_MEDIA_GRAPH_RTP` 时示例保留编解码器直连模式。
 
 ## 构建
 

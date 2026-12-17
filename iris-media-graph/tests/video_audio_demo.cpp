@@ -70,6 +70,11 @@ int main(int argc, char** argv) {
     config.video.codec = codec == "h265" ? VideoCodec::H265 : VideoCodec::H264;
     config.audio.codec = AudioCodec::PCMA;
     config.mute_playback = test;
+#ifdef IRIS_MEDIA_GRAPH_RTP
+    std::cout << "Audio and video over RTP/RTCP on UDP loopback (127.0.0.1).\n";
+#else
+    std::cout << "RTP disabled at build time. Using direct codec connections.\n";
+#endif
     if (test) std::cout << "Testing " << codec << " and PCMA for 3 seconds with playback muted.\n";
     else std::cout << "Live microphone playback. Use headphones to avoid feedback.\n"
                       "Close the preview or press Esc to stop.\n";
@@ -77,6 +82,11 @@ int main(int argc, char** argv) {
     VideoAudioGraph graph;
     int ret = graph.Run(config, std::chrono::seconds(test ? 3 : 0));
     if (test) {
+#ifdef IRIS_MEDIA_GRAPH_RTP
+        std::cout << "RTP packets received over UDP: video " << graph.video_rtp_packets()
+                  << ", audio " << graph.audio_rtp_packets() << '\n';
+        if (!ret && (!graph.video_rtp_packets() || !graph.audio_rtp_packets())) ret = -EIO;
+#endif
         std::cout << "Video frames rendered: " << graph.frames_rendered()
                   << ", audio samples written: " << graph.samples_written()
                   << ", dropped: " << graph.samples_dropped() << '\n';

@@ -4,8 +4,7 @@
 
 namespace iris::media_graph {
 
-// Optional downstream adapter for a negotiated payload type. Link media_out
-// to "in" and "out" to an encoded-media consumer. PTS starts at zero.
+// Per-receiver adapter inside RtpEngineGraph. PTS starts at zero.
 class RtpDepacketizeNode final : public MediaNode {
 public:
     explicit RtpDepacketizeNode(VideoCodec codec);

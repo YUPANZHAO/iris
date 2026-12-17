@@ -16,14 +16,15 @@ using namespace iris::media_graph;
 using namespace std::chrono_literals;
 
 // Keep the real capture thread, codec nodes, window and playback device.
-// Substitute a paced red picture and silence only at the DirectShow boundary.
+// Substitute paced test pictures and silence only at the DirectShow boundary.
 extern "C" const AVInputFormat* TestFindInputFormat(const char*) {
     return av_find_input_format("lavfi");
 }
 
 extern "C" int TestOpenInput(AVFormatContext** ctx, const char* url,
                              const AVInputFormat* fmt, AVDictionary** options) {
-    assert(std::string(url) == "video=pattern:audio=silence");
+    const bool moving = std::string(url) == "video=moving:audio=silence";
+    assert(moving || std::string(url) == "video=pattern:audio=silence");
     // Reproduce the apartment used by DirectShow on the producer thread.
     struct Apartment {
         HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -32,9 +33,10 @@ extern "C" int TestOpenInput(AVFormatContext** ctx, const char* url,
     thread_local Apartment apartment;
     assert(SUCCEEDED(apartment.result));
     av_dict_set(options, "audio_buffer_size", nullptr, 0);
-    return avformat_open_input(ctx,
-        "color=c=red:size=640x480:rate=25,realtime[out0];"
-        "anullsrc=r=8000:cl=mono:n=160,arealtime[out1]", fmt, options);
+    std::string source = moving ? "testsrc2=" : "color=c=red:";
+    source += "size=640x480:rate=25,realtime[out0];"
+              "anullsrc=r=8000:cl=mono:n=160,arealtime[out1]";
+    return avformat_open_input(ctx, source.c_str(), fmt, options);
 }
 
 struct TestGraph : VideoAudioGraph {
@@ -87,14 +89,15 @@ int main() {
     config.window = {L"Iris graph test " + std::to_wstring(GetCurrentProcessId()), 480, 270};
     config.capture.video_device = "pattern";
     config.capture.audio_device = "silence";
-    config.audio.codec = AudioCodec::PCMU;
     for (auto codec : {VideoCodec::H264, VideoCodec::H265}) {
         config.video.codec = codec;
+        config.audio.codec = codec == VideoCodec::H264 ? AudioCodec::PCMA : AudioCodec::PCMU;
         assert(graph.Start(config) == 0);
         assert(graph.Start(config) < 0);
         HWND hwnd = FindWindowW(L"IrisMediaGraph.Video", config.window.title.c_str());
         assert(hwnd);
         assert(WaitFor([&] {
+            graph.Process();
             return graph.running() && audio->samples_written() >= 1600 && HasRedPicture(hwnd)
                    && video->frames_rendered() > 0;
         }));
@@ -103,6 +106,20 @@ int main() {
             assert(WaitFor([&] { return !graph.running(); }));
         }
         assert(graph.Stop() == 0 && graph.Stop() == 0);
+#ifdef IRIS_MEDIA_GRAPH_RTP
+        assert(graph.video_rtp_packets() > 0 && graph.audio_rtp_packets() >= 10);
+#endif
         assert(!IsWindow(hwnd) && !video->running() && !audio->running());
     }
+#ifdef IRIS_MEDIA_GRAPH_RTP
+    // Use the demo's timed run loop across a report interval. Motion produces
+    // larger frames that require multiple RTP packets per access unit.
+    config.capture.video_device = "moving";
+    config.video.codec = VideoCodec::H264;
+    config.audio.codec = AudioCodec::PCMA;
+    config.mute_playback = true;
+    assert(graph.Run(config, 2s) == 0);
+    assert(graph.frames_rendered() >= 2 && graph.video_rtp_packets() > graph.frames_rendered());
+    assert(graph.samples_written() >= 1600 && graph.audio_rtp_packets() >= 10);
+#endif
 }
