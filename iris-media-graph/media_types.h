@@ -8,7 +8,20 @@ enum class MediaType {
     UNKNOW,
     AUDIO,
     VIDEO,
+    RTP_PAYLOAD,
+    RTP,
+    RTCP,
 };
+
+// One application-defined RTP payload, with timestamp already in RTP ticks.
+struct RtpPayloadParams {
+    uint32_t timestamp;
+    bool marker = false;
+    uint16_t sequence = 0; // Set on receive.
+};
+
+// A complete wire packet. MediaType distinguishes RTP from RTCP.
+struct DatagramParams {};
 
 inline constexpr int64_t kNoPts = INT64_MIN;
 

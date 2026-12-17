@@ -37,6 +37,13 @@ add_test(NAME audio_decode_filter COMMAND codec_test audio)
 add_test(NAME audio_resample COMMAND codec_test resample)
 set_tests_properties(video_decode_filter audio_decode_filter audio_resample PROPERTIES TIMEOUT 20)
 
+if(IRIS_MEDIA_GRAPH_RTP)
+    add_executable(rtp_engine_graph_test rtp_engine_graph_test.cpp)
+    target_link_libraries(rtp_engine_graph_test PRIVATE iris_media_graph)
+    add_test(NAME rtp_engine_graph COMMAND rtp_engine_graph_test)
+    set_tests_properties(rtp_engine_graph PROPERTIES TIMEOUT 10)
+endif()
+
 if(WIN32)
     add_executable(video_audio_demo video_audio_demo.cpp)
     target_include_directories(video_audio_demo PRIVATE ${FFMPEG_INCLUDE_DIR})

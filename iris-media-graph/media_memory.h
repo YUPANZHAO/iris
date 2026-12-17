@@ -25,7 +25,8 @@ private:
 
 using MediaBufferPtr = std::shared_ptr<MediaBuffer>; 
 
-using MediaParams = std::variant<AudioEncodedParams, VideoEncodedParams, AudioFrameParams, VideoFrameParams>;
+using MediaParams = std::variant<AudioEncodedParams, VideoEncodedParams, AudioFrameParams,
+                                 VideoFrameParams, RtpPayloadParams, DatagramParams>;
 
 struct MediaPacket {
     MediaType       type;

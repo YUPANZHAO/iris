@@ -55,6 +55,7 @@ public:
     std::string name()  const { return name_; }
 
     MediaPortPtr port(PortId id) {
+        std::lock_guard<std::mutex> lock(registry_mutex_);
         auto iter = ports_.find(id);
         return iter == ports_.end() ? nullptr : iter->second;
     }
@@ -63,12 +64,20 @@ private:
     MediaNode(NodeId id, std::string name) : id_(id), name_(name) {}
 
 protected:
-    void AddPort(MediaPortPtr port) { ports_[port->id()] = port; }
-    void RemovePort(PortId id)      { ports_.erase(id); }
+    void AddPort(MediaPortPtr port) {
+        std::lock_guard<std::mutex> lock(registry_mutex_);
+        ports_[port->id()] = port;
+    }
+    void RemovePort(PortId id) {
+        std::lock_guard<std::mutex> lock(registry_mutex_);
+        ports_.erase(id);
+    }
 
 protected:
     NodeId id_;
     std::string name_;
+    // Dynamic graphs can publish a node and all its ports under one lock.
+    std::mutex registry_mutex_;
     std::unordered_map<PortId, MediaPortPtr> ports_;
 };
 
@@ -77,13 +86,20 @@ using MediaNodePtr = std::shared_ptr<MediaNode>;
 class MediaGraph : public MediaNode {
 public:
     MediaNodePtr node(NodeId id) {
+        std::lock_guard<std::mutex> lock(registry_mutex_);
         auto iter = nodes_.find(id);
         return iter == nodes_.end() ? nullptr : iter->second;
     }
 
 protected:
-    void AddNode(MediaNodePtr node) { nodes_[node->id()] = node; }
-    void RemoveNode(NodeId id)      { nodes_.erase(id); }
+    void AddNode(MediaNodePtr node) {
+        std::lock_guard<std::mutex> lock(registry_mutex_);
+        nodes_[node->id()] = node;
+    }
+    void RemoveNode(NodeId id) {
+        std::lock_guard<std::mutex> lock(registry_mutex_);
+        nodes_.erase(id);
+    }
 
 protected:
     std::unordered_map<NodeId, MediaNodePtr> nodes_;
