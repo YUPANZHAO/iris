@@ -1,3 +1,14 @@
+find_package(Boost CONFIG REQUIRED COMPONENTS asio)
+target_sources(iris_media_graph PRIVATE io_transport_graph.cpp)
+target_link_libraries(iris_media_graph PRIVATE Boost::asio)
+if(WIN32)
+    target_link_libraries(iris_media_graph PRIVATE ws2_32)
+endif()
+
+if(NOT IRIS_MEDIA_GRAPH_RTP)
+    return()
+endif()
+
 include(FetchContent)
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
@@ -58,7 +69,6 @@ target_link_libraries(iris_media_graph PRIVATE absl::strings absl::inlined_vecto
 # Keep WebRTC's platform macros local to its sources and the transport code.
 set(webrtc_definitions RTC_DISABLE_LOGGING RTC_ENABLE_H265)
 if(WIN32)
-    target_link_libraries(iris_media_graph PRIVATE ws2_32)
     list(APPEND webrtc_definitions WEBRTC_WIN NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
     list(APPEND webrtc_definitions WEBRTC_POSIX)

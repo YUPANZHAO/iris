@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace iris::media_graph {
 
@@ -11,6 +12,7 @@ enum class MediaType {
     RTP_PAYLOAD,
     RTP,
     RTCP,
+    UDP,
 };
 
 // One application-defined RTP payload, with timestamp already in RTP ticks.
@@ -20,8 +22,15 @@ struct RtpPayloadParams {
     uint16_t sequence = 0; // Set on receive.
 };
 
-// A complete wire packet. MediaType distinguishes RTP from RTCP.
-struct DatagramParams {};
+struct UdpEndpoint {
+    std::string address;
+    uint16_t port = 0;
+};
+
+// A complete wire packet. The UDP receiver fills in the sender's address.
+struct DatagramParams {
+    UdpEndpoint source;
+};
 
 inline constexpr int64_t kNoPts = INT64_MIN;
 

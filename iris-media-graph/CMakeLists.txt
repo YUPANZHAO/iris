@@ -31,9 +31,7 @@ endforeach()
 target_link_libraries(iris_media_graph PRIVATE ${media_libraries})
 
 option(IRIS_MEDIA_GRAPH_RTP "Build the WebRTC RTP/RTCP transport graph" ON)
-if(IRIS_MEDIA_GRAPH_RTP)
-    add_subdirectory(transport)
-endif()
+add_subdirectory(transport)
 
 option(IRIS_MEDIA_GRAPH_TESTS "Build media graph tests (requires FFmpeg lavfi)" OFF)
 if(IRIS_MEDIA_GRAPH_TESTS)

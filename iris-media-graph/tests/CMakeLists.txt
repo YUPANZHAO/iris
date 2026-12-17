@@ -37,7 +37,13 @@ add_test(NAME audio_decode_filter COMMAND codec_test audio)
 add_test(NAME audio_resample COMMAND codec_test resample)
 set_tests_properties(video_decode_filter audio_decode_filter audio_resample PROPERTIES TIMEOUT 20)
 
+add_executable(io_transport_graph_test io_transport_graph_test.cpp)
+target_link_libraries(io_transport_graph_test PRIVATE iris_media_graph)
+add_test(NAME io_transport_graph COMMAND io_transport_graph_test)
+set_tests_properties(io_transport_graph PROPERTIES TIMEOUT 10)
+
 if(IRIS_MEDIA_GRAPH_RTP)
+    target_compile_definitions(io_transport_graph_test PRIVATE IRIS_MEDIA_GRAPH_RTP)
     add_executable(rtp_engine_graph_test rtp_engine_graph_test.cpp)
     target_link_libraries(rtp_engine_graph_test PRIVATE iris_media_graph)
     add_test(NAME rtp_engine_graph COMMAND rtp_engine_graph_test)

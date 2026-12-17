@@ -1,3 +1,47 @@
+# IOTransportGraph
+
+`RequestUdpPorts` 每次绑定一个独立的 UDP 套接字，返回节点 ID、实际绑定地址 `local`、发送入口 `send_in` 和接收出口 `receive_out`。使用数字 IPv4 或 IPv6 地址，端口号填 0 可由系统分配。绑定失败或参数无效时返回 `std::nullopt`。
+
+下面把同一进程里的两个 RTP 端口通过本机 UDP 回环连接。示例省略了错误处理。
+
+```cpp
+#include "transport/io_transport_graph.h"
+#include "transport/rtp_engine_graph.h"
+
+using namespace iris::media_graph;
+
+RtpEngineGraph rtp;
+auto tx = rtp.RequestSendPorts({1234, 96}).value();
+auto rx = rtp.RequestReceivePorts({1234, 96, 5678}).value();
+
+IOTransportGraph io;
+UdpEndpoint local{"127.0.0.1", 0};
+auto a = io.RequestUdpPorts({local, {}, MediaType::RTP}).value();
+auto b = io.RequestUdpPorts({local, a.local, MediaType::RTP}).value();
+io.SetRemote(a.id, b.local);
+tx.rtp_out->Link(a.send_in);
+b.receive_out->Link(rx.rtp_in);
+```
+
+- 未指定 `remote` 时只接收，允许任意来源。`SetRemote` 同时设置发送目标和接收来源过滤，地址族应与本地一致，端口号须非零。设置失败时保留原配置。已入队的数据报保留入队时的目标地址。
+- 每个包对应一份完整数据报。发送入口接受 `MediaType::UDP`、`RTP` 和 `RTCP`，只发送 `payload` 字节。
+- 接收包的 `DatagramParams::source` 记录来源地址。`receive_type` 默认为 `MediaType::UDP`，可为 RTP 和 RTCP 分别申请端口并指定类型。图内不解析报文。
+- 每张图使用一个 Boost.Asio 线程处理收发回调，无需调用 `Process()`。下游应避免长时间阻塞。可在回调中调用 `ReleasePorts(id)`，释放后旧发送入口失效，等待中的数据报被清除，已开始的回调可以继续完成。
+
+## UDP 发送队列
+
+每个套接字独立排队，按 FIFO 顺序调用 `async_send_to`，一次只提交一包。上游无需等待发送完成。以下 `UdpConfig` 限制均须大于零。
+
+| 配置 | 默认值 | 含义 |
+| --- | --- | --- |
+| `max_queue_bytes` | 256 KiB | 所有未完成数据报的负载字节数上限 |
+| `max_queue_packets` | 256 | 未完成数据报数量上限，含空数据报 |
+| `max_queue_delay` | 100 ms | 从入队到提交或重试的最长等待时间 |
+
+容量计算包含正在发送或等待重试的队首包。队列满时优先淘汰最旧的等待包。若新包与队首包合计就会超过上限，则直接丢弃新包，保留原队列。提交前检查是否过期。若系统返回 `no_buffer_space`、`would_block` 或 `try_again`，间隔 1 ms 重试，直到成功或过期。等待时间限制无法撤回已经交给系统的发送操作。
+
+`GetSendStats(id)` 返回该端口组的统计快照，释放后返回 `std::nullopt`。`queued_packets` 和 `queued_bytes` 是当前积压量。`sent_packets` 统计本机发送成功的包数，无法确认对端收到。`retries` 统计重试调度次数。`dropped_packets()` 汇总未配置目标或超长（`dropped_invalid`）、容量不足（`dropped_overflow`）、过期（`dropped_expired`）和最终发送失败（`send_errors`）的包数。
+
 # RtpEngineGraph
 
 每次申请创建一个独立的发送或接收节点。调用方负责协商 PT 和时钟频率、按会话分发网络包、收发数据报，以及约每 20 ms 调用一次 `graph.Process()`。图内没有套接字或定时线程。
@@ -35,6 +79,6 @@ video.port("out")->Link(decoder.port("in"));
 
 ## 构建
 
-`IRIS_MEDIA_GRAPH_RTP` 默认开启。CMake 将 transport 和 WebRTC 的 RTP/RTCP 源文件直接编入 `iris_media_graph`。启用时库内部使用 C++20，公开接口仍兼容 C++17。
+UDP 依赖 Boost.Asio（vcpkg 的 `boost-asio[core]`），关闭 `IRIS_MEDIA_GRAPH_RTP` 仍可使用。`IRIS_MEDIA_GRAPH_RTP` 默认开启，CMake 将 WebRTC 的 RTP/RTCP 源文件直接编入 `iris_media_graph`。启用时库内部使用 C++20，公开接口仍兼容 C++17。
 
 首次配置时 CMake 获取固定版本的 WebRTC 与 Abseil。离线构建可通过 `FETCHCONTENT_SOURCE_DIR_WEBRTC` 和 `FETCHCONTENT_SOURCE_DIR_ABSEIL` 指定匹配版本的源码根目录。
