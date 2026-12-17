@@ -31,7 +31,7 @@ struct FFmpegAudioDecodeNode::AudioDecoder final : Decoder {
     int Process(const MediaPacketPtr& input, Packets& packets) override {
         const auto& p = std::get<AudioEncodedParams>(input->params);
         if (p.sample_rate <= 0 || p.channels < 1 || p.channels > 2 ||
-            !input->payload || !input->payload->size() || input->payload->size() % p.channels)
+            !input->payload || !input->payload->size() || (p.codec != AudioCodec::Opus && input->payload->size() % p.channels))
             return AVERROR(EINVAL);
         // G.711 carries no sample rate or channel layout in the bitstream.
         if (!ctx) {
@@ -65,8 +65,8 @@ struct FFmpegAudioDecodeNode::AudioDecoder final : Decoder {
             }
             std::vector<uint8_t> bytes(size);
             auto* dst = bytes.data();
-            const uint8_t* src = frame->data[0];
-            int ret = swr_convert(converter, &dst, frame->nb_samples, &src, frame->nb_samples);
+            const uint8_t* src[] = {frame->data[0], frame->data[1]};
+            int ret = swr_convert(converter, &dst, frame->nb_samples, src, frame->nb_samples);
             if (ret != frame->nb_samples) return ret < 0 ? ret : AVERROR_INVALIDDATA;
             output.payload = std::make_shared<MediaBuffer>(std::move(bytes));
         }

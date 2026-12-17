@@ -1,6 +1,7 @@
 #include "iris/c_api.h"
 
 #include "iris/iris.h"
+#include "ffmpeg/ffmpeg_bgra_converter.h"
 
 #include <nlohmann/json.hpp>
 
@@ -13,6 +14,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+using namespace iris::media_graph;
 
 struct FrameCallbackState {
     std::mutex mutex;
@@ -31,7 +34,7 @@ struct FrameCallbackState {
         accepting = next_callback != nullptr;
     }
 
-    void emit(const iris::VideoFrameView& frame) {
+    void emit(const iris::CallId& id, iris::VideoFrameKind kind, const MediaPacket& frame) {
         iris_bridge_video_frame_callback current = nullptr;
         void* current_user = nullptr;
         {
@@ -44,21 +47,25 @@ struct FrameCallbackState {
             ++active;
         }
 
-        iris_bridge_video_frame native{};
-        native.struct_size = sizeof(native);
-        native.kind = frame.kind == iris::VideoFrameKind::LocalPreview
-            ? IRIS_BRIDGE_VIDEO_LOCAL_PREVIEW
-            : IRIS_BRIDGE_VIDEO_REMOTE;
-        native.call_id = frame.callId.value.c_str();
-        native.data = frame.data;
-        native.size = frame.size;
-        native.width = frame.width;
-        native.height = frame.height;
-        native.stride = frame.stride;
-        native.timestamp_ms = frame.timestampMs;
-
         try {
-            current(&native, current_user);
+            thread_local FFmpegBgraConverter converter;
+            std::vector<uint8_t> pixels;
+            if (converter.Convert(frame, pixels) == 0) {
+                const auto& params = std::get<VideoFrameParams>(frame.params);
+                iris_bridge_video_frame native{};
+                native.struct_size = sizeof(native);
+                native.kind = kind == iris::VideoFrameKind::LocalPreview
+                    ? IRIS_BRIDGE_VIDEO_LOCAL_PREVIEW : IRIS_BRIDGE_VIDEO_REMOTE;
+                native.call_id = id.value.c_str();
+                native.data = pixels.data();
+                native.size = pixels.size();
+                native.width = params.width;
+                native.height = params.height;
+                native.stride = params.width * 4;
+                native.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                current(&native, current_user);
+            }
         } catch (...) {
         }
 
@@ -328,8 +335,8 @@ Json execute_command(
         const auto source = required_string(command, "source");
         runtime.setMediaInput(
             kind == "audio"
-                ? iris::MediaKind::Audio
-                : iris::MediaKind::Video,
+                ? iris::MediaKind::AUDIO
+                : iris::MediaKind::VIDEO,
             source);
         return {{"ok", true}};
     }
@@ -339,8 +346,8 @@ Json execute_command(
             "source",
             runtime.mediaInput(
                 kind == "audio"
-                    ? iris::MediaKind::Audio
-                    : iris::MediaKind::Video),
+                    ? iris::MediaKind::AUDIO
+                    : iris::MediaKind::VIDEO),
         }};
     }
     if (name == "media.stats") {
@@ -349,10 +356,10 @@ Json execute_command(
     }
     if (name == "media.devices") {
         const auto kind_name = required_string(command, "kind");
-        const auto catalog = iris::queryMediaDevices(
+        const auto catalog = queryMediaDevices(
             kind_name == "audio"
-                ? iris::MediaKind::Audio
-                : iris::MediaKind::Video);
+                ? iris::MediaKind::AUDIO
+                : iris::MediaKind::VIDEO);
         Json devices = Json::array();
         for (const auto& device : catalog.devices) {
             devices.push_back({
@@ -404,8 +411,8 @@ int iris_bridge_runtime_create(
             runtime_config(value));
         auto frame_callback = result->frame_callback;
         result->runtime->setVideoFrameCallback(
-            [frame_callback](const iris::VideoFrameView& frame) {
-                frame_callback->emit(frame);
+            [frame_callback](const iris::CallId& id, iris::VideoFrameKind kind, const MediaPacket& frame) {
+                frame_callback->emit(id, kind, frame);
             });
         *out_runtime = result.release();
         return 0;

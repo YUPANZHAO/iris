@@ -109,10 +109,20 @@ std::optional<RtpEngineGraph::SendPorts> RtpEngineGraph::RequestSendPorts(SendCo
     return SendPorts{stream->id(), stream->input, stream->output, stream->control, stream->feedback};
 }
 
-bool RtpEngineGraph::RegisterPayloadType(int payload_type, Codec codec, int channels) {
+bool RtpEngineGraph::RegisterPayloadType(int payload_type, MediaCodec codec, int channels) {
+    if (channels <= 0) return false;
+    return RegisterPayloadType({codec, payload_type, 0, channels});
+}
+
+bool RtpEngineGraph::RegisterPayloadType(const RtpPayloadFormat& format) {
+    const auto& codec = format.codec;
+    const int payload_type = format.payload_type;
+    const int channels = format.channels ? format.channels : 1;
+    if (format.clock_rate < 0) return false;
     if (payload_type < 0 || payload_type > 127) return false;
     if (auto audio = std::get_if<AudioCodec>(&codec)) {
-        if ((*audio != AudioCodec::PCMA && *audio != AudioCodec::PCMU) ||
+        if ((*audio != AudioCodec::PCMA && *audio != AudioCodec::PCMU &&
+             *audio != AudioCodec::Opus) ||
             channels < 1 || channels > 2) return false;
     } else {
         auto video = std::get<VideoCodec>(codec);
@@ -120,22 +130,26 @@ bool RtpEngineGraph::RegisterPayloadType(int payload_type, Codec codec, int chan
             return false;
     }
     std::lock_guard<std::mutex> lock(registry_mutex_);
-    formats_[payload_type] = {codec, channels};
+    formats_[payload_type] = format;
+    formats_[payload_type].channels = channels;
     return true;
 }
 
 std::optional<RtpEngineGraph::ReceivePorts> RtpEngineGraph::RequestReceivePorts(ReceiveConfig c) {
-    if (!c.ssrc || c.payload_type < 0 || c.payload_type > 127 || c.clock_rate < 0 ||
-        c.local_ssrc == c.ssrc) return {};
-    std::optional<PayloadFormat> format;
+    if ((!c.ssrc && !c.learn_ssrc) || c.payload_type < 0 || c.payload_type > 127 ||
+        c.clock_rate < 0 || (c.ssrc && c.local_ssrc == c.ssrc)) return {};
+    std::optional<RtpPayloadFormat> format;
     {
         std::lock_guard<std::mutex> lock(registry_mutex_);
         auto it = formats_.find(c.payload_type);
         if (it != formats_.end()) format = it->second;
     }
     std::unique_ptr<RtpDepacketizeNode> depacketizer;
+    if (format && !c.clock_rate) c.clock_rate = format->clock_rate;
     if (format && std::holds_alternative<AudioCodec>(format->codec)) {
-        if (!c.clock_rate) c.clock_rate = 8000;
+        const bool opus = std::get<AudioCodec>(format->codec) == AudioCodec::Opus;
+        if (!c.clock_rate) c.clock_rate = opus ? 48000 : 8000;
+        if (opus && c.clock_rate != 48000) return {};
         depacketizer = std::make_unique<RtpDepacketizeNode>(
             std::get<AudioCodec>(format->codec), c.clock_rate, format->channels);
     } else {

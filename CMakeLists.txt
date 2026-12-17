@@ -9,13 +9,10 @@ project(
 
 option(IRIS_BUILD_CLI "Build the iris command line client" ON)
 option(IRIS_BUILD_TESTS "Build iris tests" ON)
-option(IRIS_WITH_MEDIA "Build the independent FFmpeg media plane" ON)
 option(IRIS_BUILD_UI_BRIDGE "Build the NSH C ABI bridge" ON)
 
-if(NOT DEFINED IRIS_MEDIA_BUILD_TESTS)
-  set(IRIS_MEDIA_BUILD_TESTS ${IRIS_BUILD_TESTS})
-endif()
-add_subdirectory(iris-media)
+set(IRIS_MEDIA_GRAPH_RTP ON)
+add_subdirectory(iris-media-graph)
 
 # pjproject has first-class CMake targets in the pinned fork. Keep its sample
 # applications and tests out of the application build.
@@ -44,10 +41,6 @@ if(MSVC)
   add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:/utf-8>")
 endif()
 
-if(IRIS_WITH_MEDIA)
-  find_package(FFMPEG REQUIRED)
-  find_package(OpenSSL REQUIRED)
-endif()
 if(IRIS_BUILD_UI_BRIDGE)
   find_package(nlohmann_json CONFIG REQUIRED)
 endif()
@@ -56,8 +49,9 @@ add_library(iris STATIC
   src/api/runtime.cpp
   src/core/account_manager.cpp
   src/core/call_manager.cpp
-  src/core/media_device_query.cpp
   src/core/media_session.cpp
+  src/core/sip_media_graph.cpp
+  src/sdp/sdp.cpp
   src/core/runtime_impl.cpp
   src/core/task_dispatcher.cpp
   src/sip/pj_account.cpp
@@ -81,13 +75,7 @@ target_compile_definitions(iris
   PRIVATE
     IRIS_VERSION="${PROJECT_VERSION}"
 )
-target_link_libraries(iris PUBLIC iris::media::control)
-
-if(IRIS_WITH_MEDIA)
-  target_compile_definitions(iris PRIVATE IRIS_HAS_MEDIA=1)
-  target_include_directories(iris PRIVATE ${FFMPEG_INCLUDE_DIRS})
-  target_link_libraries(iris PRIVATE ${FFMPEG_LIBRARIES} OpenSSL::SSL OpenSSL::Crypto)
-endif()
+target_link_libraries(iris PUBLIC iris_media_graph)
 
 if(WIN32)
   target_link_libraries(iris PRIVATE winmm gdi32 user32 ws2_32)
@@ -110,7 +98,7 @@ target_link_libraries(iris PRIVATE
   pjsua-lib
 )
 
-if(WIN32 AND IRIS_WITH_MEDIA)
+if(WIN32)
   set(_iris_runtime_dll_dir "${VCPKG_INSTALLED_DIR}/x64-windows/bin")
   file(GLOB _iris_runtime_dlls
     "${_iris_runtime_dll_dir}/avcodec-*.dll"
@@ -124,7 +112,6 @@ if(WIN32 AND IRIS_WITH_MEDIA)
     "${_iris_runtime_dll_dir}/libcrypto-*.dll"
     "${_iris_runtime_dll_dir}/openh264-*.dll"
     "${_iris_runtime_dll_dir}/opus.dll"
-    "${_iris_runtime_dll_dir}/boost_container-*.dll"
   )
   function(iris_copy_vcpkg_runtime target)
     if(_iris_runtime_dlls)
@@ -150,7 +137,7 @@ if(IRIS_BUILD_UI_BRIDGE)
     iris::iris
     nlohmann_json::nlohmann_json
   )
-  if(WIN32 AND IRIS_WITH_MEDIA)
+  if(WIN32)
     iris_copy_vcpkg_runtime(iris_bridge)
   endif()
 endif()
@@ -170,7 +157,7 @@ if(IRIS_BUILD_CLI)
     set_target_properties(iris-cli PROPERTIES
       RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_BINARY_DIR}")
   endif()
-  if(WIN32 AND IRIS_WITH_MEDIA)
+  if(WIN32)
     iris_copy_vcpkg_runtime(iris-cli)
   endif()
 endif()
@@ -179,7 +166,7 @@ if(IRIS_BUILD_TESTS)
   add_executable(iris-runtime-smoke tests/runtime_smoke.cpp)
   target_compile_features(iris-runtime-smoke PRIVATE cxx_std_17)
   target_link_libraries(iris-runtime-smoke PRIVATE iris::iris)
-  if(WIN32 AND IRIS_WITH_MEDIA)
+  if(WIN32)
     iris_copy_vcpkg_runtime(iris-runtime-smoke)
   endif()
   add_test(NAME iris-runtime-smoke COMMAND iris-runtime-smoke)
@@ -191,23 +178,17 @@ if(IRIS_BUILD_TESTS)
       ${CMAKE_CURRENT_SOURCE_DIR}/include
     )
     target_link_libraries(iris-c-api-test PRIVATE iris::bridge)
-    if(WIN32 AND IRIS_WITH_MEDIA)
+    if(WIN32)
       iris_copy_vcpkg_runtime(iris-c-api-test)
     endif()
     add_test(NAME iris-c-api-test COMMAND iris-c-api-test)
   endif()
 
-  add_executable(iris-media-interface-compile
-    tests/media_interface_compile.cpp
-  )
-  target_compile_features(iris-media-interface-compile PRIVATE cxx_std_17)
-  target_include_directories(iris-media-interface-compile PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
-  )
-  target_link_libraries(
-    iris-media-interface-compile PRIVATE iris::media::control)
-  add_test(NAME iris-media-interface-compile
-    COMMAND iris-media-interface-compile)
+  add_executable(iris-sdp-test tests/sdp_test.cpp src/sdp/sdp.cpp)
+  target_compile_features(iris-sdp-test PRIVATE cxx_std_17)
+  target_include_directories(iris-sdp-test PRIVATE include src)
+  target_link_libraries(iris-sdp-test PRIVATE iris_media_graph)
+  add_test(NAME iris-sdp-test COMMAND iris-sdp-test)
 
   add_executable(iris-media-sources-test tests/media_sources_test.cpp)
   target_compile_features(iris-media-sources-test PRIVATE cxx_std_17)
@@ -215,31 +196,29 @@ if(IRIS_BUILD_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/src
   )
   target_link_libraries(iris-media-sources-test PRIVATE iris::iris)
-  if(WIN32 AND IRIS_WITH_MEDIA)
+  if(WIN32)
     iris_copy_vcpkg_runtime(iris-media-sources-test)
   endif()
   add_test(NAME iris-media-sources-test
     COMMAND iris-media-sources-test)
 
-  if(IRIS_WITH_MEDIA)
-    add_executable(iris-media-loopback tests/media_loopback_test.cpp)
-    target_compile_features(iris-media-loopback PRIVATE cxx_std_17)
-    target_include_directories(iris-media-loopback PRIVATE
-      ${CMAKE_CURRENT_SOURCE_DIR}/include
-      ${CMAKE_CURRENT_SOURCE_DIR}/src
-    )
-    target_link_libraries(iris-media-loopback PRIVATE iris::iris pjlib)
-    if(WIN32)
-      iris_copy_vcpkg_runtime(iris-media-loopback)
-    endif()
-    add_test(NAME iris-media-loopback COMMAND iris-media-loopback)
-    set_tests_properties(iris-media-loopback PROPERTIES TIMEOUT 20)
-    add_test(NAME iris-media-null-loopback
-      COMMAND iris-media-loopback --null-input)
-    set_tests_properties(iris-media-null-loopback PROPERTIES TIMEOUT 20)
+  add_executable(iris-media-loopback tests/media_loopback_test.cpp)
+  target_compile_features(iris-media-loopback PRIVATE cxx_std_17)
+  target_include_directories(iris-media-loopback PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+  )
+  target_link_libraries(iris-media-loopback PRIVATE iris::iris)
+  if(WIN32)
+    iris_copy_vcpkg_runtime(iris-media-loopback)
   endif()
+  add_test(NAME iris-media-loopback COMMAND iris-media-loopback)
+  set_tests_properties(iris-media-loopback PROPERTIES TIMEOUT 20)
+  add_test(NAME iris-media-null-loopback
+    COMMAND iris-media-loopback --null-input)
+  set_tests_properties(iris-media-null-loopback PROPERTIES TIMEOUT 20)
 
-  if(WIN32 AND IRIS_BUILD_CLI AND IRIS_WITH_MEDIA)
+  if(WIN32 AND IRIS_BUILD_CLI)
     find_program(IRIS_POWERSHELL_EXECUTABLE NAMES powershell.exe)
     if(IRIS_POWERSHELL_EXECUTABLE)
       add_test(NAME iris-sip-e2e

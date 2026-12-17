@@ -5,7 +5,7 @@ Iris 由三个明确层次组成：
 ```text
 include/iris/   公共 C++ API
 src/            SIP、Runtime、CallManager 和业务编排
-iris-media/     可复用的媒体执行实现
+iris-media-graph/  媒体节点、RTP 和网络传输
 ```
 
 ## Runtime
@@ -30,70 +30,30 @@ CallManager
     └── CallRecord
             ├── PjCall
             └── MediaSession
-                    └── SdpMediaControl
+                    ├── SDP 协商（src/sdp）
+                    └── SipMediaGraph
+                            ├── IOTransportGraph
+                            ├── 音频 Track → Opus 与 RtpEngineGraph
+                            └── 视频 Track → H.264 与 RtpEngineGraph
 ```
 
-- `CallManager::calls_` 是呼叫的唯一会话表。
-- 每个 `CallRecord` 直接持有一个 `MediaSession`，不再额外维护媒体会话表。
-- `MediaSession` 保存一个呼叫的 SDP、采集/编码/RTP 收发状态与统计。
-- `SdpMediaControl` 属于 `iris-media`，负责 SDP 协商和流创建。
+`CallManager::calls_` 保存呼叫。每个 `MediaSession` 拥有一张正在使用的图。
+准备 re-INVITE 时，新图先绑定套接字并完成 SDP 协商。切换时先释放旧图的采集
+设备，新图启动失败时尝试恢复旧图。挂断会释放两张图。
 
-媒体发送链路：
+## 线程与端口
 
-```text
-CaptureSource
-    → CaptureStream
-    → Opus/H264 encoder
-    → RTPEngine
-    → UDP
-```
+- Core 队列串行执行协商、启动、暂停、静音和停止视频。
+- 音频和视频独立采集，每条发送链同步执行编码和 RTP 分包。
+- 同一个会话的 RTP 和 RTCP 套接字共享一个 Boost.Asio 工作线程。
+  定时线程每 20 ms 驱动各轨道的 RTCP、重传和接收超时处理。
+- 端口间使用弱引用连接。轨道持有编解码节点和回调端口。销毁时先停止定时器和
+  采集，再关闭套接字并等待 IO 线程退出，最后释放媒体节点。
+- C++ 回调在媒体线程直接接收 Graph 的 `MediaPacket`。要在回调后使用原始数据，
+  可以保留 `packet.payload` 并复制所需的参数。CLI 和 C 桥在显示边界转换为 BGRA。
 
-媒体接收链路：
+## 构建与测试
 
-```text
-UDP
-    → RTPEngine
-    → RtpMediaStream
-    → Opus/H264 decoder
-    → video callback
-```
-
-## 类型边界
-
-`iris-media` 是设备、codec、SDP、stream、transport 和媒体格式类型的唯一定义
-来源。`include/iris/media.h` 只为公共 API 提供别名：
-
-```text
-iris::MediaKind          = iris::media::MediaKind
-iris::MediaDirection     = iris::media::MediaDirection
-iris::AudioFormat        = iris::media::codec::AudioFormat
-iris::VideoFormat        = iris::media::codec::VideoFormat
-```
-
-SDP 层保留 `SdpDirection` 名称，但它也是 `iris::media::MediaDirection` 的别名。
-不存在第二套媒体枚举。
-
-## 线程
-
-- SIP 回调把状态更新投递到 Core 队列。
-- RTP 接收运行在 transport 接收线程。
-- 视频解码和回调使用媒体线程，帧数据只在回调期间有效。
-- `MediaControl::startAll()` 先打开接收流并注册 sink，再 attach RTPEngine，
-  最后启动采集发送。
-
-## 构建目标
-
-- `iris::media`：engine、capture-source 和共享类型。
-- `iris::media::codec`：FFmpeg Opus/H264。
-- `iris::media::sdp`：SDP parser、builder 和 negotiator。
-- `iris::media::pipeline`：CaptureStream 与 RtpMediaStream。
-- `iris::media::transport`：UDP、RTPEngine 和端口分配。
-- `iris::media::control`：MediaControl 与 SdpMediaControl。
-- `iris::iris`：SIP、Runtime 与业务逻辑。
-
-## 测试
-
-- `iris-media` 测试覆盖 codec、SDP、RTP、采集、流编排和空采集源。
-- `iris-media-loopback` 通过两个 `MediaSession` 验证真实本机 RTP 音视频链路。
-- `iris-c-api-test` 验证 UI bridge 和公共 JSON 命令。
-- `iris-runtime-smoke` 验证 Runtime 生命周期与媒体设备 API。
+`iris::iris` 编译会话和 SDP 代码并链接 `iris_media_graph`。
+`iris-sdp-test` 覆盖 SDP 构建、解析和协商。`iris-media-loopback` 与
+`iris-media-null-loopback` 验证双向收发、回调、独立开关轨道和重新协商。

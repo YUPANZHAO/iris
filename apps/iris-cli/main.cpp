@@ -13,6 +13,8 @@
 #include <thread>
 #include <vector>
 
+using namespace iris::media_graph;
+
 namespace {
 
 std::mutex console_mutex;
@@ -116,8 +118,8 @@ void print_media_stats(iris::Runtime& runtime, const iris::CallId& id) {
 }
 
 void print_device_catalog(iris::MediaKind kind,
-                          const iris::MediaDeviceCatalog& catalog) {
-    std::cout << iris::to_string(kind) << " devices:\n";
+                          const MediaDeviceCatalog& catalog) {
+    std::cout << to_string(kind) << " devices:\n";
     if (!catalog.ok()) {
         std::cout << "  error: " << catalog.error << '\n';
         return;
@@ -139,15 +141,15 @@ void print_device_catalog(iris::MediaKind kind,
 
 void print_media_sources(iris::Runtime& runtime) {
     print_device_catalog(
-        iris::MediaKind::Audio,
-        iris::queryMediaDevices(iris::MediaKind::Audio));
+        iris::MediaKind::AUDIO,
+        queryMediaDevices(iris::MediaKind::AUDIO));
     print_device_catalog(
-        iris::MediaKind::Video,
-        iris::queryMediaDevices(iris::MediaKind::Video));
+        iris::MediaKind::VIDEO,
+        queryMediaDevices(iris::MediaKind::VIDEO));
     std::cout << "current audio source: "
-              << runtime.mediaInput(iris::MediaKind::Audio) << '\n'
+              << runtime.mediaInput(iris::MediaKind::AUDIO) << '\n'
               << "current video source: "
-              << runtime.mediaInput(iris::MediaKind::Video) << '\n';
+              << runtime.mediaInput(iris::MediaKind::VIDEO) << '\n';
 }
 
 void print_accounts(iris::Runtime& runtime) {
@@ -206,12 +208,12 @@ int repl(const iris::RuntimeConfig& config, bool renderEnabled) {
     MediaRenderer renderer(renderEnabled);
     iris::Runtime runtime(config);
     runtime.setAudioFrameCallback(
-        [&renderer](const iris::AudioFrameView& frame) {
+        [&renderer](const iris::CallId&, const MediaPacket& frame) {
             renderer.onAudioFrame(frame);
         });
     runtime.setVideoFrameCallback(
-        [&renderer](const iris::VideoFrameView& frame) {
-            renderer.onVideoFrame(frame);
+        [&renderer](const iris::CallId&, iris::VideoFrameKind kind, const MediaPacket& frame) {
+            if (kind == iris::VideoFrameKind::Remote) renderer.onVideoFrame(frame);
         });
     std::cout << "Iris CLI " << runtime.version()
               << " (pjproject " << runtime.pjprojectVersion() << ")\n"
@@ -355,21 +357,21 @@ int repl(const iris::RuntimeConfig& config, bool renderEnabled) {
             } else if (command == "media" && tokens.size() == 2 &&
                        tokens[1] == "source") {
                 std::cout << "current audio source: "
-                          << runtime.mediaInput(iris::MediaKind::Audio)
+                          << runtime.mediaInput(iris::MediaKind::AUDIO)
                           << '\n'
                           << "current video source: "
-                          << runtime.mediaInput(iris::MediaKind::Video)
+                          << runtime.mediaInput(iris::MediaKind::VIDEO)
                           << '\n';
             } else if (command == "media" && tokens.size() == 4 &&
                        tokens[1] == "source" &&
                        tokens[2] == "audio") {
-                runtime.setMediaInput(iris::MediaKind::Audio, tokens[3]);
+                runtime.setMediaInput(iris::MediaKind::AUDIO, tokens[3]);
                 std::cout << "audio source set to " << tokens[3]
                           << " for subsequent calls\n";
             } else if (command == "media" && tokens.size() == 4 &&
                        tokens[1] == "source" &&
                        tokens[2] == "video") {
-                runtime.setMediaInput(iris::MediaKind::Video, tokens[3]);
+                runtime.setMediaInput(iris::MediaKind::VIDEO, tokens[3]);
                 std::cout << "video source set to " << tokens[3]
                           << " for subsequent calls\n";
             } else if (command == "media" && tokens.size() == 3 &&
@@ -471,11 +473,11 @@ int main(int argc, char* argv[]) {
 
         if (list_devices) {
             print_device_catalog(
-                iris::MediaKind::Audio,
-                iris::queryMediaDevices(iris::MediaKind::Audio));
+                iris::MediaKind::AUDIO,
+                queryMediaDevices(iris::MediaKind::AUDIO));
             print_device_catalog(
-                iris::MediaKind::Video,
-                iris::queryMediaDevices(iris::MediaKind::Video));
+                iris::MediaKind::VIDEO,
+                queryMediaDevices(iris::MediaKind::VIDEO));
             std::cout << "Use --audio-device <index|id|auto|null> and "
                          "--video-device <index|id|auto|null>.\n";
             return 0;

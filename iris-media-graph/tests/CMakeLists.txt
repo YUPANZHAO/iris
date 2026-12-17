@@ -30,6 +30,11 @@ add_test(NAME video_encode_lifecycle COMMAND video_encode_test lifecycle)
 set_tests_properties(video_encode_h264 video_encode_h265 video_encode_lifecycle
                      PROPERTIES TIMEOUT 20)
 
+add_executable(placeholder_node_test placeholder_node_test.cpp)
+target_link_libraries(placeholder_node_test PRIVATE iris_media_graph)
+add_test(NAME placeholder_node COMMAND placeholder_node_test)
+set_tests_properties(placeholder_node PROPERTIES TIMEOUT 10)
+
 add_executable(codec_test codec_test.cpp)
 target_link_libraries(codec_test PRIVATE iris_media_graph)
 add_test(NAME video_decode_filter COMMAND codec_test video)

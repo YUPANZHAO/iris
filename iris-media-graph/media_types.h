@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <variant>
 
 namespace iris::media_graph {
 
@@ -14,6 +15,20 @@ enum class MediaType {
     RTCP,
     UDP,
 };
+
+enum class MediaDirection { Inactive, SendOnly, RecvOnly, SendRecv };
+
+inline const char* to_string(MediaType type) noexcept {
+    switch (type) {
+    case MediaType::AUDIO: return "audio";
+    case MediaType::VIDEO: return "video";
+    case MediaType::RTP_PAYLOAD: return "rtp-payload";
+    case MediaType::RTP: return "rtp";
+    case MediaType::RTCP: return "rtcp";
+    case MediaType::UDP: return "udp";
+    default: return "unknown";
+    }
+}
 
 // One application-defined RTP payload, with timestamp already in RTP ticks.
 struct RtpPayloadParams {
@@ -58,12 +73,24 @@ enum class AudioCodec {
     UNKNOW,
     PCMA,
     PCMU,
+    Opus,
 };
 
 enum class VideoCodec {
     UNKNOW,
     H264,
     H265,
+};
+
+using MediaCodec = std::variant<AudioCodec, VideoCodec>;
+
+struct RtpPayloadFormat {
+    MediaCodec codec = AudioCodec::UNKNOW;
+    int payload_type = -1;
+    int clock_rate = 0;
+    int channels = 0;
+    std::string fmtp;
+    std::string encoding_name; // Preserve unrecognized wire names for SDP.
 };
 
 struct AudioEncodedParams {

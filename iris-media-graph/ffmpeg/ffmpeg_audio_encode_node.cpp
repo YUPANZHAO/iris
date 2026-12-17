@@ -14,6 +14,7 @@ struct FFmpegAudioEncodeNode::AudioEncoder final : Encoder {
     int input_rate = 0;
     int input_channels = 0;
     int64_t next_pts = 0;
+    std::vector<uint8_t> pending;
 
     explicit AudioEncoder(const Config& config) : config(config) {}
     ~AudioEncoder() override { swr_free(&converter); }
@@ -22,10 +23,12 @@ struct FFmpegAudioEncodeNode::AudioEncoder final : Encoder {
         const auto id = CodecId(config.codec);
         if (id == AV_CODEC_ID_NONE || config.sample_rate <= 0 ||
             config.channels < 1 || config.channels > 2) return AVERROR(EINVAL);
-        const auto* codec = avcodec_find_encoder(id);
+        const auto* codec = id == AV_CODEC_ID_OPUS
+            ? avcodec_find_encoder_by_name("libopus") : avcodec_find_encoder(id);
         if (!codec) return AVERROR_ENCODER_NOT_FOUND;
         ctx = avcodec_alloc_context3(codec);
         if (!ctx) return AVERROR(ENOMEM);
+        if (id == AV_CODEC_ID_OPUS) ctx->bit_rate = config.bitrate;
         ctx->sample_fmt = AV_SAMPLE_FMT_S16;
         ctx->sample_rate = config.sample_rate;
         ctx->time_base = microseconds;
@@ -78,7 +81,7 @@ struct FFmpegAudioEncodeNode::AudioEncoder final : Encoder {
         const uint8_t* planes[AV_NUM_DATA_POINTERS]{};
         for (int i = 0; i < (p->planar ? p->channels : 1); ++i)
             planes[i] = input->payload->data() + i * stride;
-        if (p->pts_us != kNoPts)
+        if (p->pts_us != kNoPts && pending.empty())
             next_pts = av_sat_sub64(p->pts_us, swr_get_delay(converter, 1'000'000));
         return Convert(planes, p->samples_per_channel, packets);
     }
@@ -96,6 +99,32 @@ struct FFmpegAudioEncodeNode::AudioEncoder final : Encoder {
         if (ret < 0) return ret;
         ret = swr_convert(converter, frame->data, capacity, planes, samples);
         if (ret <= 0) return ret;
+        // Opus requires fixed duration frames even when the microphone or
+        // resampler delivers arbitrary sized PCM blocks. Keep the partial tail.
+        if (ctx->frame_size) {
+            const int stride = config.channels * sizeof(int16_t);
+            const int bytes = ctx->frame_size * stride;
+            pending.insert(pending.end(), frame->data[0], frame->data[0] + ret * stride);
+            size_t offset = 0;
+            while (pending.size() - offset >= bytes) {
+                av_frame_unref(frame);
+                frame->format = ctx->sample_fmt;
+                frame->sample_rate = ctx->sample_rate;
+                frame->nb_samples = ctx->frame_size;
+                frame->pts = next_pts;
+                ret = av_channel_layout_copy(&frame->ch_layout, &ctx->ch_layout);
+                if (ret < 0) return ret;
+                ret = av_frame_get_buffer(frame, 0);
+                if (ret < 0) return ret;
+                std::copy_n(pending.data() + offset, bytes, frame->data[0]);
+                ret = Send(frame, packets);
+                if (ret < 0) { pending.clear(); return ret; }
+                offset += bytes;
+                next_pts = av_add_stable(microseconds, next_pts, {1, ctx->sample_rate}, ctx->frame_size);
+            }
+            pending.erase(pending.begin(), pending.begin() + offset);
+            return 0;
+        }
         frame->nb_samples = ret;
         frame->pts = next_pts;
         next_pts = av_add_stable(microseconds, next_pts, {1, ctx->sample_rate}, ret);

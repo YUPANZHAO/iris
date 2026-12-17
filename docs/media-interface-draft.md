@@ -1,84 +1,71 @@
-# 媒体流程
+# SIP 会话媒体接口
 
-Iris 的媒体实现位于 `iris-media`。`src` 只保留 SIP 与业务编排，不再维护另一套
-媒体类型或会话实现。
+`src/core/media_session.cpp` 对接 SIP 和 `src/sdp`。
+`src/core/sip_media_graph.cpp` 组装 `iris-media-graph` 的节点。
 
-## 对象所有权
+| Runtime 操作 | 会话图操作 | 影响 |
+| --- | --- | --- |
+| `setAudioMuted(id, true)` | `setAudioMuted(true)` | 关闭麦克风采集和音频编码 |
+| `setVideoMuted(id, true)` | `setVideoStopped(true)` | 停止摄像头、预览和视频编码 |
+| 以上操作传入 `false` | 重新打开对应采集源及编码器 | 另一轨道和对端接收持续运行 |
+| 保持通话 | `suspend()` | 暂停采集、接收处理和 RTCP 定时器，保留端口 |
+| 恢复通话 | `start()` | 按协商方向和已有静音状态恢复 |
+| 读取媒体统计 | `stats()` | 当前图的 RTP 收发、发送错误和解码帧数 |
 
-```text
-CallManager
-    └── CallRecord
-            └── MediaSession
-                    └── SdpMediaControl
-```
+## 连接顺序
 
-- `CallManager` 已经按 `CallId` 管理全部呼叫，因此不再额外维护
-  `MediaSessionManager` 会话表。
-- 每个 `CallRecord` 直接持有一个 `MediaSession`。
-- `MediaSession` 只保存单个呼叫的 SDP、媒体流、输入源和统计状态。
-- `MediaKind`、`MediaDirection`、音频格式和视频格式直接复用 `iris-media`
-  的定义，公共 API 只提供兼容别名。
-
-## 建立媒体
-
-去呼：
+1. 为每个启用的媒体类型绑定 RTP 和 RTCP 套接字，用实际端口构建本地 SDP。
+2. 按协商结果设置对端 IP 和端口，注册 PT、时钟及声道数。
+3. 按方向连接发送和接收节点。RTCP 接收端口将报文分发给同一轨道的收发节点。
+4. 启动采集。空源提供静音 PCM 和带 URI 的 I420 画面，经过相同的编码和传输链路。
 
 ```text
-CallRecord 创建 MediaSession
-    → prepareOutgoing()
-    → 返回 SDP offer
-    → setLocalDescription()
-    → 收到远端 answer
-    → applyRemoteAnswer()
+采集 → 本地预览 / 编码 → RTP 分包 → UDP 发送
+UDP 接收 → RTP 排序和重组 → 解码 → 音频或视频回调
 ```
 
-入呼：
+SIP 音频使用 Opus/48000/2，视频使用 H264/90000。每种媒体支持一条轨道。
 
-```text
-CallRecord 创建 MediaSession
-    → prepareAnswer(remoteOffer)
-    → 返回 SDP answer
-    → 远端 ACK 后 start()
+## 公共媒体类型
+
+`include/iris/media.h` 保留 `using MediaKind = iris::media_graph::MediaType;`。
+选择采集源时使用 `MediaKind::AUDIO` 或 `MediaKind::VIDEO`。配置、SDP 协商和
+RTP 注册共享 `RtpPayloadFormat`，其中 `codec` 直接接收 `AudioCodec` 或 `VideoCodec`。
+
+```cpp
+using namespace iris::media_graph;
+iris::MediaRuntimeConfig config;
+config.codecPreferences = {
+    {AudioCodec::Opus, 111, 48000, 2},
+    {VideoCodec::H264, 96, 90000, 0, "packetization-mode=1"}
+};
 ```
 
-重协商直接使用同一个 `MediaSession`。旧媒体流、transport 和 codec 不会被
-重新抽象成另一层 engine 或 backend。
+C++ 音频回调接收呼叫 ID 和 `const MediaPacket&`，视频回调在两者之间额外接收
+`VideoFrameKind`。通过 `std::get_if<AudioFrameParams>` 或
+`std::get_if<VideoFrameParams>` 读取 `packet.params`。原始字节由 `packet.payload`
+持有。Rust 使用的 C 接口仍接收 BGRA 画面。
 
-## 媒体链路
+## 在独立 Graph 中使用空输入
 
-发送：
+```cpp
+#include "callback_port.h"
+#include "ffmpeg/placeholder_node.h"
 
-```text
-EmptyCaptureSource / FFmpegCaptureSource
-    → CaptureStream
-    → negotiated Opus/H264 encoder
-    → RtpPacketSender
-    → RTPEngine
+using namespace iris::media_graph;
+
+PlaceholderNode source;
+auto sink = std::make_shared<CallbackPort>([](MediaPacketPtr packet) {
+    const auto& video = std::get<VideoFrameParams>(packet->params);
+    // Read video.width, video.height and packet->payload here.
+});
+source.port("video")->Link(sink);
+int result = source.Run({VideoPixelFormat::YUV420P, 640, 360}, 15, "Iris");
+// Keep source and sink alive until capture is no longer needed.
+source.Stop();
 ```
 
-接收：
-
-```text
-UDP
-    → RTPEngine
-    → RtpMediaStream
-    → negotiated decoder
-    → video callback
-```
-
-`MediaSession` 同时持有发送流和接收流；`MediaControl::startAll()` 先注册接收
-sink，再装配 RTPEngine，最后启动采集，避免首帧早于接收或发送链路就绪。
-
-## 类型边界
-
-- `iris-media` 是媒体类型的唯一定义源。
-- `iris::MediaKind` 等公共类型是 `iris-media` 类型别名。
-- `SdpDirection` 是 `iris::media::MediaDirection` 的兼容别名。
-- 旧 `src/media`、`MediaSessionManager`、重复的媒体状态机以及多余的 backend
-  抽象均已移除。
-
-## 线程约束
-
-- SIP 回调和 `CallManager` 的状态修改通过 Core 队列串行执行。
-- RTP 接收在 transport 线程，解码后的视频通过回调交给 UI。
-- 回调中的帧数据只在调用期间有效，需要异步使用时由调用方复制。
+每个 `PlaceholderNode` 实例独立运行一条轨道。音频实例连接 `audio` 端口，
+调用 `Run(AudioFrameParams{AudioSampleFormat::S16, 48000, 2, 960, false})`
+即可生成每帧 20 ms 的双声道静音。真实设备可通过
+`iris-media-graph/ffmpeg/device_query.h` 中的 `queryMediaDevices` 枚举。

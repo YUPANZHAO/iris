@@ -67,12 +67,13 @@ Rust `IrisClient` 是 Runtime 的唯一所有者，运行一个命令/事件工�
 
 ## 视频面
 
-视频帧不经过 JSON。FFmpeg 解码线程调用 `VideoFrameCallback`，C++ 桥接把
-BGRA 帧交给 Rust `FrameStore`：
+视频帧不经过 JSON。采集线程提供本地预览，解码回调提供远端帧。C++ 桥接层
+使用 `FFmpegBgraConverter` 转换像素格式，将 BGRA 帧交给 Rust `FrameStore`。
 
 ```text
-FFmpeg decode thread
-    → VideoFrameView (remote/local preview)
+Capture / decode
+    → VideoFrameCallback(callId, kind, MediaPacket)
+    → FFmpegBgraConverter
     → iris_bridge_video_frame
     → FrameStore latest-frame map
     → ComponentContext.redraw()

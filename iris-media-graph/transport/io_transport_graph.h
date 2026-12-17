@@ -22,6 +22,7 @@ public:
         size_t queued_packets = 0;
         size_t queued_bytes = 0;
         uint64_t sent_packets = 0; // Accepted by the local socket.
+        uint64_t sent_bytes = 0;
         uint64_t retries = 0;
         uint64_t send_errors = 0; // Failed datagrams, excluding retries.
         uint64_t dropped_invalid = 0; // Missing peer or oversized datagram.

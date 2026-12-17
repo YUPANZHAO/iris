@@ -11,13 +11,8 @@ include/iris/       公共 API，不暴露 PJSUA2 或 FFmpeg 类型
 src/api/            Runtime 公共门面
 src/core/           Runtime、账户、呼叫、任务调度及媒体业务适配
 src/sip/            PJSUA2 Endpoint、Account、Call 和状态适配器
-iris-media/engine/         任务队列、内存池和基础执行原语
-iris-media/sdp/            SDP 构建、解析与协商
-iris-media/codec/          FFmpeg Opus/H.264 编解码
-iris-media/capture_source/ 设备与空文本采集源
-iris-media/pipeline/       采集编码流和 RTP 媒体流
-iris-media/transport/      UDP/RTPEngine
-iris-media/control/        MediaControl 与 SdpMediaControl
+src/sdp/            SDP 构建、解析与协商
+iris-media-graph/   采集、编解码、RTP/RTCP 和 UDP 节点
 apps/iris-cli/      命令行测试客户端
 apps/iris-ui/       Windows NSH Rust 图形客户端
 tests/              库、接口编解码和媒体回环测试
@@ -108,8 +103,7 @@ pjproject 的源码内容不需要上传到 Iris 主仓库，也不应作为普�
 --audio-input "dshow:audio=Microphone Name"
 ```
 
-不指定输入时，程序选择 DirectShow 默认音频/视频设备；找不到设备时会明确
-返回错误。无真实设备的环境可显式使用 `lavfi:` 测试源。
+不指定输入时，程序选择 DirectShow 默认音频/视频设备；没有可用设备时使用空输入。无真实设备的环境可显式使用 `lavfi:` 测试源。
 `--auto-answer` 可用于无人值守测试。
 
 查看当前可用的麦克风和摄像头：
@@ -130,8 +124,7 @@ pjproject 的源码内容不需要上传到 Iris 主仓库，也不应作为普�
 设备选择也支持完整设备 ID，以及以下特殊源：
 
 - `auto`：DirectShow 默认设备
-- `null`：空数据源。音频持续编码静音帧；视频使用黑灰渐变底，以微软雅黑
-  白色字体居中显示当前账号 URI
+- `null`：空数据源。音频持续编码静音帧，视频在黑底上显示当前账号 URI
 - `lavfi:<graph>`：FFmpeg 测试源，例如
   `lavfi:sine=frequency=440:sample_rate=48000`
 - `dshow:<device>`：直接传递 FFmpeg DirectShow URL
@@ -145,10 +138,11 @@ media source video null
 media source
 ```
 
-验证本机摄像头和麦克风采集链路，但不创建原生播放窗口：
+使用 FFmpeg 测试源或空输入验证双向通话和媒体控制
 
 ```powershell
-.\build\windows\iris-media-loopback.exe --capture-real
+.\build\windows\Release\iris-media-loopback.exe
+.\build\windows\Release\iris-media-loopback.exe --null-input
 ```
 
 常用命令：
@@ -162,25 +156,20 @@ call reject <call-id>
 call hangup <call-id>
 media stats <call-id>
 media mute-audio <call-id>
+media unmute-audio <call-id>
 media mute-video <call-id>
+media unmute-video <call-id>
 events
 quit
 ```
 
-当前版本使用 application-managed SDP 和项目自有 UDP/RTP 层。FFmpeg 负责
-采集、缩放、像素转换、Opus 和 H.264 编解码；CLI 使用 Win32 窗口显示对端
-视频，并使用 WinMM WaveOut 播放对端音频。NACK/RTX、拥塞控制和 WebRTC 音频
-处理属于后续媒体后端阶段。
+每个 SIP 会话由 `SipMediaGraph` 管理音视频轨道。FFmpeg 负责采集和 Opus、H.264
+编解码，`RtpEngineGraph` 处理 RTP、RTCP 和 NACK，`IOTransportGraph` 使用
+Boost.Asio 收发 UDP。SDP 中每条轨道分别公布 RTP 和 RTCP 端口。
 
-SDP 的语法解析和合法性验证复用 PJPROJECT `pjmedia_sdp_parse()` /
-`pjmedia_sdp_validate2()`，offer/answer 策略仍由 Iris 管理。Opus 和
-H.264 的远端格式匹配、本地优先级、Payload Type 与 fmtp 检查集中在
-`CodecRegistry`。未知或不受支持的 m-line 会在 answer 中以端口 0 拒绝，
-同时保持 m-line 数量和顺序，满足后续多流扩展需要。
-
-UDP transport 默认使用 PJLIB/PJPROJECT ioqueue：运行时共享 PJSUA 媒体
-endpoint 的 ioqueue；独立媒体测试则创建进程内共享 ioqueue。每个音视频流
-使用独立的 UDP socket 和 RTCP-mux。
+首次配置会获取固定版本的 WebRTC 和 Abseil。离线构建可以设置
+`FETCHCONTENT_SOURCE_DIR_WEBRTC` 和 `FETCHCONTENT_SOURCE_DIR_ABSEIL`
+指向本地源码。启用 `IRIS_MEDIA_GRAPH_TESTS=ON` 可以运行节点和传输测试。
 
 ## Native Shell 图形客户端
 

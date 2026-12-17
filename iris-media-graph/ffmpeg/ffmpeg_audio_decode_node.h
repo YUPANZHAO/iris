@@ -12,7 +12,7 @@ public:
     };
 
     FFmpegAudioDecodeNode();
-    // Decodes matching G.711 packets into interleaved PCM at the stream rate.
+    // Decodes matching G.711 or Opus packets into interleaved PCM at the stream rate.
     int Init(const Config& config);
 
 private:

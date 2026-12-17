@@ -226,7 +226,7 @@ struct FFmpegCaptureNode::Session::Input {
     AVPacket* packet = av_packet_alloc();
 
     int Open(const Config& config) {
-        auto device = av_find_input_format("dshow");
+        auto device = av_find_input_format(config.backend.c_str());
         if (!device) return AVERROR_DEMUXER_NOT_FOUND;
 
         std::string url;
@@ -234,6 +234,10 @@ struct FFmpegCaptureNode::Session::Input {
         if (!config.audio_device.empty()) {
             if (!url.empty()) url += ":";
             url += "audio=" + config.audio_device;
+        }
+
+        if (config.backend != "dshow") {
+            url = config.video_device.empty() ? config.audio_device : config.video_device;
         }
 
         if (config.width) {
@@ -244,7 +248,7 @@ struct FFmpegCaptureNode::Session::Input {
         const std::pair<const char*, int> settings[] = {
             {"framerate", config.fps},
             // DirectShow otherwise commonly delivers half a second of PCM at once.
-            {"audio_buffer_size", config.audio_device.empty() ? 0 : 20},
+            {"audio_buffer_size", config.audio_device.empty() || config.backend != "dshow" ? 0 : 20},
             {"sample_rate", config.sample_rate},
             {"channels", config.channels},
             {"sample_size", config.bits_per_sample},
@@ -387,6 +391,7 @@ int FFmpegCaptureNode::Session::Capture() {
 
     started = true;
     startup.set_value(0);
+    const auto start = std::chrono::steady_clock::now();
     while (!stopped) {
         ret = have_packet ? 0 : av_read_frame(in.format, in.packet);
         have_packet = false;
@@ -400,6 +405,12 @@ int FFmpegCaptureNode::Session::Capture() {
             return ret < 0 ? ret : video.Decode(nullptr, in.frame, stopped);
         }
         if (ret < 0) return ret;
+        if (config.backend == "lavfi" && in.packet->pts != AV_NOPTS_VALUE) {
+            const auto stream = in.format->streams[in.packet->stream_index];
+            const auto us = av_rescale_q(in.packet->pts, stream->time_base, AVRational{1, AV_TIME_BASE});
+            while (!stopped && std::chrono::steady_clock::now() - start < std::chrono::microseconds(us))
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
         for (auto decoder : {&audio, &video}) {
             if (in.packet->stream_index == decoder->index) {
                 ret = decoder->Decode(in.packet, in.frame, stopped);

@@ -101,7 +101,7 @@ void RuntimeImpl::resume_call(const CallId& id) {
 void RuntimeImpl::set_audio_muted(const CallId& id, bool muted) {
     dispatcher_.invoke([this, id, muted] {
         const auto result = call_manager_->set_media_muted(
-            id, MediaKind::Audio, muted);
+            id, MediaKind::AUDIO, muted);
         if (!result.ok) {
             throw std::runtime_error(result.message);
         }
@@ -111,7 +111,7 @@ void RuntimeImpl::set_audio_muted(const CallId& id, bool muted) {
 void RuntimeImpl::set_video_muted(const CallId& id, bool muted) {
     dispatcher_.invoke([this, id, muted] {
         const auto result = call_manager_->set_media_muted(
-            id, MediaKind::Video, muted);
+            id, MediaKind::VIDEO, muted);
         if (!result.ok) {
             throw std::runtime_error(result.message);
         }

@@ -1,4 +1,5 @@
 #include "renderer.h"
+#include "ffmpeg/ffmpeg_bgra_converter.h"
 
 #include <algorithm>
 #include <atomic>
@@ -19,6 +20,8 @@
 #include <windows.h>
 #include <mmsystem.h>
 #endif
+
+using namespace iris::media_graph;
 
 struct MediaRenderer::Impl {
     explicit Impl(bool initial)
@@ -49,7 +52,7 @@ struct MediaRenderer::Impl {
 
     void windowLoop();
     void paint(HDC device);
-    void openAudio(const iris::AudioFrameView& frame);
+    void openAudio(const AudioFrameParams& frame);
     void closeAudio();
 
     std::thread windowThread;
@@ -63,7 +66,6 @@ struct MediaRenderer::Impl {
 
     std::mutex audioMutex;
     HWAVEOUT audio = nullptr;
-    iris::AudioFormat audioFormat;
     std::vector<std::unique_ptr<AudioSlot>> audioSlots;
 #endif
 
@@ -214,19 +216,15 @@ void MediaRenderer::Impl::paint(HDC device) {
         SRCCOPY);
 }
 
-void MediaRenderer::Impl::openAudio(
-    const iris::AudioFrameView& frame) {
-    if (frame.format.sampleFormat !=
-            iris::AudioSampleFormat::Signed16 ||
-        frame.format.sampleRate <= 0 || frame.format.channels <= 0) {
-        return;
-    }
+void MediaRenderer::Impl::openAudio(const AudioFrameParams& frame) {
+    if (frame.format != AudioSampleFormat::S16 || frame.planar ||
+        frame.sample_rate <= 0 || frame.channels <= 0) return;
     WAVEFORMATEX format{};
     format.wFormatTag = WAVE_FORMAT_PCM;
     format.nChannels =
-        static_cast<WORD>(frame.format.channels);
+        static_cast<WORD>(frame.channels);
     format.nSamplesPerSec =
-        static_cast<DWORD>(frame.format.sampleRate);
+        static_cast<DWORD>(frame.sample_rate);
     format.wBitsPerSample = 16;
     format.nBlockAlign =
         static_cast<WORD>(
@@ -240,7 +238,6 @@ void MediaRenderer::Impl::openAudio(
         audio = nullptr;
         return;
     }
-    audioFormat = frame.format;
     audioSlots.clear();
     for (int index = 0; index < 8; ++index) {
         audioSlots.push_back(std::make_unique<AudioSlot>());
@@ -340,14 +337,15 @@ void MediaRenderer::set_enabled(bool enabled) {
     }
 }
 
-void MediaRenderer::onAudioFrame(const iris::AudioFrameView& frame) {
+void MediaRenderer::onAudioFrame(const MediaPacket& frame) {
 #ifdef _WIN32
-    if (!impl_->enabled.load() || !frame.data || frame.size == 0) {
+    const auto* params = std::get_if<AudioFrameParams>(&frame.params);
+    if (!impl_->enabled.load() || !params || !frame.payload || !frame.payload->size()) {
         return;
     }
     std::lock_guard<std::mutex> lock(impl_->audioMutex);
     if (!impl_->audio) {
-        impl_->openAudio(frame);
+        impl_->openAudio(*params);
     }
     if (!impl_->audio) {
         return;
@@ -364,7 +362,8 @@ void MediaRenderer::onAudioFrame(const iris::AudioFrameView& frame) {
         if (slot->prepared) {
             continue;
         }
-        slot->bytes.assign(frame.data, frame.data + frame.size);
+        const auto* data = frame.payload->data();
+        slot->bytes.assign(data, data + frame.payload->size());
         slot->header = {};
         slot->header.lpData =
             reinterpret_cast<LPSTR>(slot->bytes.data());
@@ -390,27 +389,18 @@ void MediaRenderer::onAudioFrame(const iris::AudioFrameView& frame) {
 #endif
 }
 
-void MediaRenderer::onVideoFrame(const iris::VideoFrameView& frame) {
+void MediaRenderer::onVideoFrame(const MediaPacket& frame) {
 #ifdef _WIN32
-    if (!impl_->enabled.load() || frame.kind != iris::VideoFrameKind::Remote ||
-        !frame.data || frame.width <= 0 || frame.height <= 0 ||
-        frame.stride < frame.width * 4) {
-        return;
-    }
-    std::vector<std::uint8_t> pixels(
-        static_cast<std::size_t>(frame.width) * frame.height * 4);
-    for (int row = 0; row < frame.height; ++row) {
-        std::memcpy(
-            pixels.data() + static_cast<std::size_t>(row) *
-                frame.width * 4,
-            frame.data + static_cast<std::size_t>(row) * frame.stride,
-            static_cast<std::size_t>(frame.width) * 4);
-    }
+    if (!impl_->enabled.load()) return;
+    thread_local FFmpegBgraConverter converter;
+    std::vector<uint8_t> pixels;
+    if (converter.Convert(frame, pixels) < 0) return;
+    const auto& params = std::get<VideoFrameParams>(frame.params);
     {
         std::lock_guard<std::mutex> lock(impl_->frameMutex);
         impl_->latestFrame = std::move(pixels);
-        impl_->frameWidth = frame.width;
-        impl_->frameHeight = frame.height;
+        impl_->frameWidth = params.width;
+        impl_->frameHeight = params.height;
     }
     if (const auto window = impl_->window.load()) {
         PostMessageW(window, Impl::kVideoMessage, 0, 0);

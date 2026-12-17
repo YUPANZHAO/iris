@@ -190,7 +190,10 @@ private:
             return;
         }
         if (ec || size != queue_.front().payload->size()) ++stats_.send_errors;
-        else ++stats_.sent_packets;
+        else {
+            ++stats_.sent_packets;
+            stats_.sent_bytes += size;
+        }
         Remove(0);
         SendNext();
     }

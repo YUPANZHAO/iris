@@ -24,6 +24,7 @@ public:
         uint32_t local_ssrc = 0;       // Zero generates a feedback SSRC.
         int clock_rate = 0;            // Auto: G.711 8000, otherwise 90000.
         bool nack = true;
+        bool learn_ssrc = false; // Bind to first matching RTP packet if SDP omitted SSRC.
     };
 
     struct SendPorts {
@@ -40,11 +41,11 @@ public:
 
     // Negotiated mappings apply to subsequent receivers. Each receiver owns
     // its assembly state, even when several SSRCs use the same payload type.
-    using Codec = std::variant<AudioCodec, VideoCodec>;
-    bool RegisterPayloadType(int payload_type, Codec codec, int channels = 1);
+    bool RegisterPayloadType(const RtpPayloadFormat& format);
+    bool RegisterPayloadType(int payload_type, MediaCodec codec, int channels = 1);
 
     // Input accepts RTP_PAYLOAD (one opaque payload with RTP timestamp and
-    // marker), encoded G.711, or an Annex B H.264/H.265 access unit with PTS.
+    // marker), encoded G.711/Opus, or an Annex B H.264/H.265 access unit with PTS.
     std::optional<SendPorts> RequestSendPorts(SendConfig config);
 
     // media_out delivers encoded audio or complete Annex B access units.
@@ -57,12 +58,8 @@ public:
     void Process();
 
 private:
-    struct PayloadFormat {
-        Codec codec;
-        int channels = 1;
-    };
-    std::unordered_map<int, PayloadFormat> formats_{
-        {0, {AudioCodec::PCMU}}, {8, {AudioCodec::PCMA}}};
+    std::unordered_map<int, RtpPayloadFormat> formats_{
+        {0, {AudioCodec::PCMU, 0, 8000, 1}}, {8, {AudioCodec::PCMA, 8, 8000, 1}}};
 
     class Stream;
     void Register(const std::shared_ptr<Stream>& stream);

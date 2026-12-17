@@ -20,6 +20,8 @@ public:
         int width = 0;
         int height = 0;
         int fps = 0;
+        // Other FFmpeg inputs take a single device URL without dshow prefixes.
+        std::string backend = "dshow";
     };
 
     FFmpegCaptureNode();

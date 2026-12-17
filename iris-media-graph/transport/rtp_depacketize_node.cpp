@@ -111,8 +111,8 @@ struct RtpDepacketizeNode::Input final : MediaPort {
             frame = {};
             if (!out.payload) return;
         } else {
-            if ((audio != AudioCodec::PCMA && audio != AudioCodec::PCMU) ||
-                channels <= 0 || packet->payload->size() % channels) return;
+            if ((audio != AudioCodec::PCMA && audio != AudioCodec::PCMU && audio != AudioCodec::Opus) ||
+                channels <= 0 || (audio != AudioCodec::Opus && packet->payload->size() % channels)) return;
             out.type = MediaType::AUDIO;
             out.params = AudioEncodedParams{audio, rate, channels, pts};
             out.payload = packet->payload;

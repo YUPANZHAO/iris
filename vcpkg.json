@@ -19,7 +19,6 @@
     "openssl",
     "opus",
     "openh264",
-    "boost-container",
     {
       "name": "boost-asio",
       "default-features": false

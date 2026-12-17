@@ -51,7 +51,7 @@ b.receive_out->Link(rx.rtp_in);
 | 发送 | `RequestSendPorts` | `media_in`、`rtcp_in` | `rtp_out`、`rtcp_out` |
 | 接收 | `RequestReceivePorts` | `rtp_in`、`rtcp_in` | `media_out`、`rtcp_out` |
 
-单向流只申请对应的一组。申请失败返回 `std::nullopt`。使用 `ReleasePorts(ports.id)` 释放，旧输入端口会停止处理数据。端口之间使用弱引用连接，调用方应保留下游节点。
+单向流只申请对应的一组。SDP 未指定远端 SSRC 时，设置 `ReceiveConfig::learn_ssrc` 并保留 `ssrc = 0`，接收端会锁定首个匹配 PT 的有效 RTP 包的 SSRC。申请失败返回 `std::nullopt`。使用 `ReleasePorts(ports.id)` 释放，旧输入端口会停止处理数据。端口之间使用弱引用连接，调用方应保留下游节点。
 
 ## 接线示例
 
@@ -71,10 +71,10 @@ rx.media_out->Link(decoder.port("in"));
 ```
 
 - 网络包使用 `MediaType::RTP` 或 `MediaType::RTCP` 和 `DatagramParams{}`，每个 `MediaBuffer` 存一份完整数据报。
-- `media_in` 可直接接收带微秒 PTS 的 G.711 编码数据或 H.264/H.265 Annex B 访问单元。最大包长包含 RTP 头。G.711 按完整采样切分，视频由 WebRTC 分包。
+- `media_in` 可直接接收带微秒 PTS 的 G.711、Opus 编码数据或 H.264/H.265 Annex B 访问单元。最大包长包含 RTP 头。Opus 每个编码包对应一份 RTP 负载，G.711 按完整采样切分，视频由 WebRTC 分包。
 - 其他负载使用 `MediaType::RTP_PAYLOAD` 和 `RtpPayloadParams{timestamp, marker}`，时间戳使用 RTP 时钟单位。每次输入对应一个包，超长负载会丢弃。自定义载荷的分片规则由上游定义。
 - 在申请接收端口前，使用 `RegisterPayloadType(pt, codec)` 登记协商好的动态 PT。音频可用第三个参数指定声道数，默认单声道。PT 0 和 8 已分别预设为 PCMU 和 PCMA。重新登记只影响之后申请的接收端口。
-- 每路已登记的接收流在图内独立完成重组。`media_out` 直接输出 H.264/H.265 Annex B 完整访问单元或 G.711 编码包，PTS 从零开始。接收时钟默认视频 90000 Hz、音频 8000 Hz。未登记的 PT 仍输出 `RTP_PAYLOAD`，保留时间戳、标记位和序号。
+- 每路已登记的接收流在图内独立完成重组。`media_out` 直接输出 H.264/H.265 Annex B 完整访问单元或 G.711、Opus 编码包，PTS 从零开始。接收时钟默认视频 90000 Hz、G.711 为 8000 Hz，Opus 为 48000 Hz。未登记的 PT 仍输出 `RTP_PAYLOAD`，保留时间戳、标记位和序号。
 - RTCP 支持 SR、RR、SDES CNAME 和单独发送的 Generic NACK。重传使用原 SSRC 和序号，无独立 RTX 流。默认缓存最近 512 个发送包。接收端发现缺包后最多等待 200 ms，每 50 ms 重试一次。关闭 `nack` 时直接跳过缺口。
 
 ## Windows 音视频回环示例

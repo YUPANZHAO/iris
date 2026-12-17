@@ -8,7 +8,10 @@ endif()
 find_path(FFMPEG_INCLUDE_DIR libavcodec/avcodec.h REQUIRED)
 find_package(Threads REQUIRED)
 add_library(iris_media_graph STATIC
+    ffmpeg/device_query.cpp
     ffmpeg/ffmpeg_capture_node.cpp
+    ffmpeg/placeholder_node.cpp
+    ffmpeg/ffmpeg_bgra_converter.cpp
     ffmpeg/ffmpeg_codec_node.cpp
     ffmpeg/ffmpeg_video_encode_node.cpp
     ffmpeg/ffmpeg_video_decode_node.cpp

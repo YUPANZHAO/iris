@@ -1,38 +1,37 @@
 #pragma once
 
-#include "capture_source/device_query.h"
-#include "codec/codec_types.h"
 #include "iris/types.h"
-#include "media_types.h"
+#include "ffmpeg/device_query.h"
+#include "media_memory.h"
 
-#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
+
+namespace iris::media {
+
+struct Status {
+    bool ok = true;
+    int code = 0;
+    std::string message;
+
+    static Status failure(std::string message, int code = -1) {
+        return Status{false, code, std::move(message)};
+    }
+};
+
+} // namespace iris::media
 
 namespace iris {
 
-using MediaKind = media::MediaKind;
-using MediaDirection = media::MediaDirection;
-using AudioSampleFormat = media::codec::AudioSampleFormat;
-using VideoPixelFormat = media::codec::VideoPixelFormat;
-using Rational = media::codec::Rational;
-using AudioFormat = media::codec::AudioFormat;
-using VideoFormat = media::codec::VideoFormat;
+using namespace iris::media_graph;
+using MediaKind = iris::media_graph::MediaType;
 
 enum class VideoFrameKind {
     Remote,
     LocalPreview,
-};
-
-struct MediaCodecPreference {
-    MediaKind kind = MediaKind::Audio;
-    std::string encoding;
-    int clockRate = 0;
-    int channels = 0;
-    int payloadType = -1;
-    std::string fmtp;
 };
 
 struct MediaRuntimeConfig {
@@ -41,26 +40,13 @@ struct MediaRuntimeConfig {
     std::string mediaAddress = "auto";
     std::string audioInput = "auto";
     std::string videoInput = "auto";
-    std::vector<MediaCodecPreference> codecPreferences;
+    std::vector<RtpPayloadFormat> codecPreferences;
     int audioBitrateKbps = 64;
     int videoBitrateKbps = 800;
     int videoWidth = 640;
     int videoHeight = 360;
     int videoFps = 15;
 };
-
-using MediaDeviceInfo = media::capture::CaptureDeviceInfo;
-
-struct MediaDeviceCatalog {
-    std::vector<MediaDeviceInfo> devices;
-    std::string error;
-
-    bool ok() const noexcept { return error.empty(); }
-};
-
-// Enumerates the platform capture devices available to the FFmpeg backend.
-// Device ids can be passed to Runtime::setMediaInput() or iris-cli.
-MediaDeviceCatalog queryMediaDevices(MediaKind kind);
 
 struct MediaStats {
     std::uint64_t packetsSent = 0;
@@ -77,50 +63,10 @@ struct MediaStats {
     std::uint32_t estimatedReceiveBitrateKbps = 0;
 };
 
-struct VideoFrameView {
-    CallId callId;
-    VideoFrameKind kind = VideoFrameKind::Remote;
-    const std::uint8_t* data = nullptr;
-    std::size_t size = 0;
-    int width = 0;
-    int height = 0;
-    int stride = 0;
-    std::uint64_t timestampMs = 0;
-};
-
-struct AudioFrameView {
-    CallId callId;
-    AudioFormat format;
-    const std::uint8_t* data = nullptr;
-    std::size_t size = 0;
-    std::int64_t ptsMicros = 0;
-};
-
-// Called on a media decode/capture thread. The frame bytes are valid only
-// for the duration of the call; consumers that retain a frame must copy it.
-using VideoFrameCallback =
-    std::function<void(const VideoFrameView& frame)>;
-using AudioFrameCallback =
-    std::function<void(const AudioFrameView& frame)>;
-
-inline const char* to_string(MediaKind kind) noexcept {
-    switch (kind) {
-    case MediaKind::Audio: return "audio";
-    case MediaKind::Video: return "video";
-    case MediaKind::Unknown: return "unknown";
-    }
-    return "unknown";
-}
-
-inline const char* to_string(MediaDirection direction) noexcept {
-    switch (direction) {
-    case MediaDirection::Inactive: return "inactive";
-    case MediaDirection::SendOnly: return "send-only";
-    case MediaDirection::RecvOnly: return "recv-only";
-    case MediaDirection::SendRecv: return "send-recv";
-    }
-    return "unknown";
-}
+// Packets carry interleaved PCM or raw video. Copy the shared payload to retain it.
+using AudioFrameCallback = std::function<void(const CallId&, const MediaPacket&)>;
+using VideoFrameCallback = std::function<void(const CallId&, VideoFrameKind,
+                                               const MediaPacket&)>;
 
 } // namespace iris
 

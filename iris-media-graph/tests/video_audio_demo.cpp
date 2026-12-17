@@ -4,9 +4,7 @@
 #include <iostream>
 #include <string_view>
 
-extern "C" {
-#include <libavdevice/avdevice.h>
-}
+#include "ffmpeg/device_query.h"
 
 using namespace iris::media_graph;
 
@@ -16,24 +14,14 @@ struct Devices {
     std::vector<std::string> cameras, microphones;
 
     void List() {
-        avdevice_register_all();
-        auto* dshow = av_find_input_format("dshow");
-        if (!dshow) return;
-        AVDeviceInfoList* list = nullptr;
-        if (avdevice_list_input_sources(dshow, nullptr, nullptr, &list) >= 0 && list) {
-            for (int i = 0; i < list->nb_devices; ++i) {
-                const auto* d = list->devices[i];
-                for (int j = 0; j < d->nb_media_types; ++j) {
-                    auto type = d->media_types[j];
-                    if (type != AVMEDIA_TYPE_VIDEO && type != AVMEDIA_TYPE_AUDIO) continue;
-                    auto& devices = type == AVMEDIA_TYPE_VIDEO ? cameras : microphones;
-                    std::cout << (type == AVMEDIA_TYPE_VIDEO ? "Camera " : "Microphone ")
-                              << devices.size() << "  " << d->device_description << '\n';
-                    devices.emplace_back(d->device_name);
-                }
+        for (auto type : {MediaType::VIDEO, MediaType::AUDIO}) {
+            auto& devices = type == MediaType::VIDEO ? cameras : microphones;
+            for (const auto& device : queryMediaDevices(type).devices) {
+                std::cout << (type == MediaType::VIDEO ? "Camera " : "Microphone ")
+                          << devices.size() << "  " << device.name << '\n';
+                devices.push_back(device.id);
             }
         }
-        avdevice_free_list_devices(&list);
     }
 };
 

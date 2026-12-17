@@ -81,12 +81,21 @@ void RtpSender::Push(const MediaPacket& packet) {
         Send(rtp);
     } else if (auto p = std::get_if<AudioEncodedParams>(&packet.params)) {
         if (packet.type != MediaType::AUDIO || p->pts_us == kNoPts ||
-            (p->codec != AudioCodec::PCMA && p->codec != AudioCodec::PCMU) ||
+            (p->codec != AudioCodec::PCMA && p->codec != AudioCodec::PCMU &&
+             p->codec != AudioCodec::Opus) ||
             p->sample_rate <= 0 || (clock_rate && p->sample_rate != clock_rate) ||
             p->channels < 1 || p->channels > 2 ||
-            data.size() % p->channels) return;
+            (p->codec != AudioCodec::Opus && data.size() % p->channels)) return;
         clock_rate = p->sample_rate;
         const auto ts = timestamp_base + Ticks(p->pts_us, clock_rate);
+        if (p->codec == AudioCodec::Opus) {
+            if (clock_rate != 48000 || data.size() > capacity) return;
+            rtp.SetTimestamp(ts);
+            rtp.SetMarker(!sent);
+            rtp.SetPayload({data.data(), data.size()});
+            Send(rtp);
+            return;
+        }
         const size_t chunk = capacity - capacity % p->channels;
         for (size_t pos = 0; pos < data.size(); pos += chunk) {
             rtp.SetTimestamp(ts + static_cast<uint32_t>(pos / p->channels));
@@ -173,8 +182,10 @@ void RtpReceiver::Push(const MediaPacket& packet) {
     const auto& wire = *packet.payload;
     webrtc::RtpPacket rtp;
     if (packet.type != MediaType::RTP || wire.size() > 65535 ||
-        !rtp.Parse(wire.data(), wire.size()) || rtp.Ssrc() != config.ssrc ||
-        rtp.PayloadType() != config.payload_type) return;
+        !rtp.Parse(wire.data(), wire.size()) || !rtp.Ssrc() ||
+        rtp.PayloadType() != config.payload_type || rtp.Ssrc() == config.local_ssrc) return;
+    if (!config.ssrc && config.learn_ssrc) config.ssrc = rtp.Ssrc();
+    if (rtp.Ssrc() != config.ssrc) return;
     const auto now = Clock::now();
     if (!next_seq) {
         next_seq = rtp.SequenceNumber();

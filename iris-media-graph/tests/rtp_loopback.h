@@ -30,7 +30,7 @@ public:
 
     bool Connect(Track& track, const MediaPortPtr& encoded, const MediaPortPtr& decoder,
                  uint32_t ssrc, int payload_type, int clock_rate,
-                 RtpEngineGraph::Codec codec, int channels = 1) {
+                 MediaCodec codec, int channels = 1) {
         if (!rtp_.RegisterPayloadType(payload_type, codec, channels)) return false;
         auto tx = rtp_.RequestSendPorts({ssrc, payload_type, 1200, 512, clock_rate});
         auto rx = rtp_.RequestReceivePorts({ssrc, payload_type, ssrc + 1, clock_rate});

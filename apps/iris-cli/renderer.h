@@ -17,8 +17,8 @@ public:
     bool enabled() const noexcept;
     void set_enabled(bool enabled);
 
-    void onAudioFrame(const iris::AudioFrameView& frame);
-    void onVideoFrame(const iris::VideoFrameView& frame);
+    void onAudioFrame(const iris::media_graph::MediaPacket& frame);
+    void onVideoFrame(const iris::media_graph::MediaPacket& frame);
 
 private:
     struct Impl;

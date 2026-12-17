@@ -57,7 +57,7 @@ public:
 private:
     void Drain(Time now);
     void Nack();
-    const RtpEngineGraph::ReceiveConfig config;
+    RtpEngineGraph::ReceiveConfig config;
     std::optional<int64_t> next_seq;
     std::map<int64_t, webrtc::RtpPacket> pending;
     Time gap_since{}, next_nack{};

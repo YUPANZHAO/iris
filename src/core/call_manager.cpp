@@ -603,17 +603,17 @@ void CallManager::publish_call_event(const CallSnapshot& snapshot,
 void CallManager::set_media_input(
     MediaKind kind,
     const std::string& source) {
-    if (kind == MediaKind::Audio) {
+    if (kind == MediaKind::AUDIO) {
         mediaConfig_.audioInput = source;
-    } else if (kind == MediaKind::Video) {
+    } else if (kind == MediaKind::VIDEO) {
         mediaConfig_.videoInput = source;
     }
 }
 
 std::string CallManager::media_input(MediaKind kind) const {
-    return kind == MediaKind::Audio
-        ? mediaConfig_.audioInput
-        : mediaConfig_.videoInput;
+    if (kind == MediaKind::AUDIO) return mediaConfig_.audioInput;
+    if (kind == MediaKind::VIDEO) return mediaConfig_.videoInput;
+    return {};
 }
 
 void CallManager::set_video_frame_callback(

@@ -2,11 +2,13 @@
 
 #include <iostream>
 
+using namespace iris::media_graph;
+
 int main() {
     const auto audioDevices =
-        iris::queryMediaDevices(iris::MediaKind::Audio);
+        queryMediaDevices(iris::MediaKind::AUDIO);
     const auto videoDevices =
-        iris::queryMediaDevices(iris::MediaKind::Video);
+        queryMediaDevices(iris::MediaKind::VIDEO);
     std::cout << "audio devices: " << audioDevices.devices.size()
               << ", video devices: " << videoDevices.devices.size()
               << '\n';
@@ -15,11 +17,11 @@ int main() {
     config.media.audioInput = "null";
     config.media.videoInput = "null";
     iris::Runtime runtime(config);
-    runtime.setMediaInput(iris::MediaKind::Audio, "null");
-    runtime.setMediaInput(iris::MediaKind::Video, "null");
+    runtime.setMediaInput(iris::MediaKind::AUDIO, "null");
+    runtime.setMediaInput(iris::MediaKind::VIDEO, "null");
 
-    if (runtime.mediaInput(iris::MediaKind::Audio) != "null" ||
-        runtime.mediaInput(iris::MediaKind::Video) != "null") {
+    if (runtime.mediaInput(iris::MediaKind::AUDIO) != "null" ||
+        runtime.mediaInput(iris::MediaKind::VIDEO) != "null") {
         std::cerr << "runtime media input selection was not retained\n";
         return 1;
     }

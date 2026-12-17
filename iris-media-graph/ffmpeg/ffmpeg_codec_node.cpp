@@ -23,6 +23,7 @@ AVPixelFormat FFmpegCodecNode::Codec::Format(VideoPixelFormat format) {
 
 AVCodecID FFmpegCodecNode::Codec::CodecId(AudioCodec codec) {
     switch (codec) {
+    case AudioCodec::Opus: return AV_CODEC_ID_OPUS;
     case AudioCodec::PCMA: return AV_CODEC_ID_PCM_ALAW;
     case AudioCodec::PCMU: return AV_CODEC_ID_PCM_MULAW;
     default: return AV_CODEC_ID_NONE;
