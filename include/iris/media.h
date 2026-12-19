@@ -12,15 +12,7 @@
 
 namespace iris::media {
 
-struct Status {
-    bool ok = true;
-    int code = 0;
-    std::string message;
-
-    static Status failure(std::string message, int code = -1) {
-        return Status{false, code, std::move(message)};
-    }
-};
+using Status = media_graph::MediaStatus;
 
 } // namespace iris::media
 

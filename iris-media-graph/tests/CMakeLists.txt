@@ -48,6 +48,11 @@ add_test(NAME io_transport_graph COMMAND io_transport_graph_test)
 set_tests_properties(io_transport_graph PROPERTIES TIMEOUT 10)
 
 if(IRIS_MEDIA_GRAPH_RTP)
+    add_executable(endpoint_av_graph_test endpoint_av_graph_test.cpp)
+    target_link_libraries(endpoint_av_graph_test PRIVATE iris_media_graph)
+    add_test(NAME endpoint_av_graph COMMAND endpoint_av_graph_test)
+    set_tests_properties(endpoint_av_graph PROPERTIES TIMEOUT 10)
+
     target_compile_definitions(io_transport_graph_test PRIVATE IRIS_MEDIA_GRAPH_RTP)
     add_executable(rtp_engine_graph_test rtp_engine_graph_test.cpp)
     target_link_libraries(rtp_engine_graph_test PRIVATE iris_media_graph)

@@ -163,7 +163,8 @@ events
 quit
 ```
 
-每个 SIP 会话由 `SipMediaGraph` 管理音视频轨道。FFmpeg 负责采集和 Opus、H.264
+每个 SIP 会话由 `MediaSession` 处理 SDP 协商，使用通用的 `EndpointAVGraph`
+管理音视频轨道。FFmpeg 负责采集和 Opus、H.264
 编解码，`RtpEngineGraph` 处理 RTP、RTCP 和 NACK，`IOTransportGraph` 使用
 Boost.Asio 收发 UDP。SDP 中每条轨道分别公布 RTP 和 RTCP 端口。
 

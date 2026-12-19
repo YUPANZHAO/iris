@@ -1,5 +1,4 @@
-#include "core/sip_media_graph.h"
-#include "callback_port.h"
+#include "endpoint_av_graph.h"
 #include "graph/rtp_engine_graph.h"
 #include "nodes/codec/ffmpeg_audio_decode_node.h"
 #include "nodes/codec/ffmpeg_audio_encode_node.h"
@@ -7,23 +6,22 @@
 #include "nodes/codec/ffmpeg_video_encode_node.h"
 #include "nodes/source/ffmpeg_capture_node.h"
 #include "nodes/source/placeholder_node.h"
+#include "tools/callback_port.h"
+#include "tools/device_query.h"
 
-#include <algorithm>
 #include <chrono>
 #include <random>
 
-namespace iris::core {
-namespace sdp = media::sdp;
-using media::Status;
+namespace iris::media_graph {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 namespace {
 
-Status resolveDevice(MediaKind kind, const std::string& input,
-                     FFmpegCaptureNode::Config& capture) {
+MediaStatus resolveDevice(MediaType kind, const std::string& input,
+                          FFmpegCaptureNode::Config& capture) {
     if (input == "null" || input == "empty" || input == "none") return {};
-    const bool audio = kind == MediaKind::AUDIO;
+    const bool audio = kind == MediaType::AUDIO;
     auto& name = audio ? capture.audio_device : capture.video_device;
     if (input.rfind("lavfi:", 0) == 0 || input.rfind("dshow:", 0) == 0 ||
         (!audio && input.rfind("gdigrab:", 0) == 0)) {
@@ -32,7 +30,7 @@ Status resolveDevice(MediaKind kind, const std::string& input,
         name = input.substr(split + 1);
         if (capture.backend == "dshow" && name.rfind(audio ? "audio=" : "video=", 0) == 0)
             name.erase(0, 6);
-        return name.empty() ? Status::failure("empty capture device name") : Status{};
+        return name.empty() ? MediaStatus::failure("empty capture device name") : MediaStatus{};
     }
 
     const auto devices = queryMediaDevices(kind).devices;
@@ -46,50 +44,35 @@ Status resolveDevice(MediaKind kind, const std::string& input,
             return {};
         }
     }
-    return automatic ? Status{} : Status::failure("capture device was not found");
+    return automatic ? MediaStatus{} : MediaStatus::failure("capture device was not found");
 }
 
 } // namespace
 
-struct SipMediaGraph::Output {
-    CallId id;
-    std::string uri;
-    MediaRuntimeConfig config;
-    MediaSession::AudioCallbackProvider audio;
-    MediaSession::VideoCallbackProvider video;
+struct EndpointAVGraph::Output {
+    Config config;
+    MediaPortPtr audio = std::make_shared<MediaPort>("audio");
+    MediaPortPtr video = std::make_shared<MediaPort>("video");
+    MediaPortPtr preview = std::make_shared<MediaPort>("preview");
     std::atomic<bool> active{false};
     std::atomic<uint64_t> received{0}, bytes{0}, audioFrames{0}, videoFrames{0};
 
-    void deliver(const MediaPacket& packet, bool preview) {
-        if (!active) return;
-        if (std::holds_alternative<AudioFrameParams>(packet.params)) {
-            ++audioFrames;
-            auto callback = audio ? audio() : AudioFrameCallback{};
-            if (callback) callback(id, packet);
-        } else if (std::holds_alternative<VideoFrameParams>(packet.params)) {
-            if (!preview) ++videoFrames;
-            auto callback = video ? video() : VideoFrameCallback{};
-            if (callback) callback(id, preview ? VideoFrameKind::LocalPreview : VideoFrameKind::Remote,
-                                   packet);
-        }
-    }
+    explicit Output(Config config) : config(std::move(config)) {}
 };
 
-struct SipMediaGraph::Track final : MediaGraph {
-    MediaKind kind;
+struct EndpointAVGraph::Track final : MediaGraph {
+    MediaType kind;
     std::shared_ptr<Output> output;
-    IOTransportGraph::UdpPorts data, control;
     std::shared_ptr<RtpEngineGraph> rtp = std::make_shared<RtpEngineGraph>();
     std::shared_ptr<FFmpegCaptureNode> capture;
     FFmpegCaptureNode::Config device;
     std::shared_ptr<FFmpegCodecNode> encoder;
     std::shared_ptr<PlaceholderNode> placeholder;
     RtpPayloadFormat format;
-    bool connected = false;
     bool enabled = true;
     const Clock::time_point epoch = Clock::now();
 
-    Track(MediaKind kind, std::shared_ptr<Output> output)
+    Track(MediaType kind, std::shared_ptr<Output> output)
         : kind(kind), output(std::move(output)) { AddNode(rtp); }
 
     ~Track() override { stopCapture(); }
@@ -100,14 +83,20 @@ struct SipMediaGraph::Track final : MediaGraph {
         return port;
     }
 
-    Status configure(const sdp::SdpMediaDescription& section) {
-        const bool audio = kind == MediaKind::AUDIO;
-        if (section.codecs.empty()) return Status::failure("missing negotiated codec");
-        format = section.codecs.front();
+    MediaStatus configure(const TrackConfig& settings, const Binding& binding) {
+        const auto& data = binding.data;
+        const auto& control = binding.control;
+        const bool audio = kind == MediaType::AUDIO;
+        format = settings.format;
         if (audio != std::holds_alternative<AudioCodec>(format.codec))
-            return Status::failure("codec does not match media kind");
+            return MediaStatus::failure("codec does not match media type");
+        if (format.clock_rate <= 0 || (audio && format.channels <= 0) ||
+            (!audio && format.clock_rate != 90000) ||
+            (format.codec == MediaCodec{AudioCodec::Opus} && format.clock_rate != 48000) ||
+            !rtp->RegisterPayloadType(format))
+            return MediaStatus::failure("invalid RTP format");
         const int pt = format.payload_type;
-        const auto direction = section.direction;
+        const auto direction = settings.direction;
         const bool send = direction == MediaDirection::SendRecv || direction == MediaDirection::SendOnly;
         const bool receive = direction == MediaDirection::SendRecv || direction == MediaDirection::RecvOnly;
         uint32_t ssrc = std::random_device{}();
@@ -119,18 +108,18 @@ struct SipMediaGraph::Track final : MediaGraph {
             config.payload_type = pt;
             config.clock_rate = format.clock_rate;
             auto tx = rtp->RequestSendPorts(config);
-            if (!tx) return Status::failure("invalid RTP sender configuration");
+            if (!tx) return MediaStatus::failure("invalid RTP sender configuration");
             tx->rtp_out->Link(data.send_in);
             tx->rtcp_out->Link(control.send_in);
             sendControl = tx->rtcp_in;
 
             const auto& runtime = output->config;
-            auto status = resolveDevice(kind, audio ? runtime.audioInput : runtime.videoInput, device);
+            auto status = resolveDevice(kind, audio ? runtime.audio_input : runtime.video_input, device);
             if (!status.ok) return status;
             if (!device.video_device.empty() && device.backend != "lavfi") {
-                device.width = runtime.videoWidth;
-                device.height = runtime.videoHeight;
-                device.fps = runtime.videoFps;
+                device.width = runtime.video_width;
+                device.height = runtime.video_height;
+                device.fps = runtime.video_fps;
             }
             if (!device.video_device.empty() || !device.audio_device.empty()) {
                 capture = std::make_shared<FFmpegCaptureNode>();
@@ -152,7 +141,7 @@ struct SipMediaGraph::Track final : MediaGraph {
                 if (audio) std::get<AudioFrameParams>(packet->params).pts_us = pts;
                 else {
                     std::get<VideoFrameParams>(packet->params).pts_us = pts;
-                    try { out->deliver(*packet, true); } catch (...) {}
+                    try { out->preview->PushPacket(packet); } catch (...) {}
                 }
                 input->PushPacket(std::move(packet));
             });
@@ -172,8 +161,7 @@ struct SipMediaGraph::Track final : MediaGraph {
                 result = node->Init({std::get<VideoCodec>(format.codec)});
                 decoder = node;
             }
-            if (result < 0) return Status::failure("cannot initialize decoder", result);
-            if (!rtp->RegisterPayloadType(format)) return Status::failure("invalid RTP format");
+            if (result < 0) return MediaStatus::failure("cannot initialize decoder", result);
             AddNode(decoder);
             RtpEngineGraph::ReceiveConfig config;
             config.payload_type = pt;
@@ -181,12 +169,15 @@ struct SipMediaGraph::Track final : MediaGraph {
             config.local_ssrc = ssrc;
             config.learn_ssrc = true;
             auto rx = rtp->RequestReceivePorts(config);
-            if (!rx) return Status::failure("invalid RTP receiver configuration");
+            if (!rx) return MediaStatus::failure("invalid RTP receiver configuration");
             receiveControl = rx->rtcp_in;
             rx->rtcp_out->Link(control.send_in);
             rx->media_out->Link(decoder->port("in"));
-            decoder->port("out")->Link(adapter([out = output](MediaPacketPtr packet) {
-                out->deliver(*packet, false);
+            decoder->port("out")->Link(adapter([out = output, audio](MediaPacketPtr packet) {
+                if (!out->active) return;
+                if (audio) ++out->audioFrames;
+                else ++out->videoFrames;
+                (audio ? out->audio : out->video)->PushPacket(std::move(packet));
             }));
             data.receive_out->Link(adapter([out = output, input = rx->rtp_in](MediaPacketPtr packet) {
                 if (!out->active) return;
@@ -201,44 +192,45 @@ struct SipMediaGraph::Track final : MediaGraph {
             if (sendControl) sendControl->PushPacket(packet);
             if (receiveControl) receiveControl->PushPacket(std::move(packet));
         }));
-        connected = true;
         return {};
     }
 
-    Status startCapture() {
+    MediaStatus startCapture() {
         if (!encoder || !enabled || encoder->running()) return {};
         const auto& cfg = output->config;
-        const bool audio = kind == MediaKind::AUDIO;
-        if (audio && (cfg.audioBitrateKbps < 6 || cfg.audioBitrateKbps > 510))
-            return Status::failure("invalid Opus bitrate");
-        if (!audio && (cfg.videoWidth < 2 || cfg.videoHeight < 2 || cfg.videoWidth % 2 ||
-                       cfg.videoHeight % 2 || cfg.videoWidth > 16384 || cfg.videoHeight > 16384 ||
-                       cfg.videoFps < 1 || cfg.videoFps > 1000 || cfg.videoBitrateKbps < 1 ||
-                       cfg.videoBitrateKbps > 2'147'483))
-            return Status::failure("invalid video dimensions, frame rate or bitrate");
-        const int fps = cfg.videoFps;
+        const bool audio = kind == MediaType::AUDIO;
+        if (audio && std::get<AudioCodec>(format.codec) == AudioCodec::Opus &&
+            (cfg.audio_bitrate_kbps < 6 || cfg.audio_bitrate_kbps > 510))
+            return MediaStatus::failure("invalid Opus bitrate");
+        if (!audio && (cfg.video_width < 2 || cfg.video_height < 2 || cfg.video_width % 2 ||
+                       cfg.video_height % 2 || cfg.video_width > 16384 || cfg.video_height > 16384 ||
+                       cfg.video_fps < 1 || cfg.video_fps > 1000 || cfg.video_bitrate_kbps < 1 ||
+                       cfg.video_bitrate_kbps > 2'147'483))
+            return MediaStatus::failure("invalid video dimensions, frame rate or bitrate");
+        const int fps = cfg.video_fps;
         int result;
         if (audio) {
             result = std::static_pointer_cast<FFmpegAudioEncodeNode>(encoder)->Init(
                 {std::get<AudioCodec>(format.codec), format.clock_rate, format.channels,
-                 cfg.audioBitrateKbps * 1000});
+                 std::get<AudioCodec>(format.codec) == AudioCodec::Opus
+                     ? cfg.audio_bitrate_kbps * 1000 : 64000});
         } else {
             result = std::static_pointer_cast<FFmpegVideoEncodeNode>(encoder)->Init(
-                {std::get<VideoCodec>(format.codec), cfg.videoBitrateKbps * 1000, fps, fps * 2});
+                {std::get<VideoCodec>(format.codec), cfg.video_bitrate_kbps * 1000, fps, fps * 2});
         }
-        if (result < 0) return Status::failure("cannot initialize encoder", result);
+        if (result < 0) return MediaStatus::failure("cannot initialize encoder", result);
         if (capture) {
             result = capture->Run(device);
         } else if (audio) {
             result = placeholder->Run(AudioFrameParams{AudioSampleFormat::S16, format.clock_rate,
                                                        format.channels, format.clock_rate / 50, false});
         } else {
-            result = placeholder->Run({VideoPixelFormat::YUV420P, cfg.videoWidth, cfg.videoHeight},
-                                      fps, output->uri);
+            result = placeholder->Run({VideoPixelFormat::YUV420P, cfg.video_width, cfg.video_height},
+                                      fps, cfg.placeholder_label);
         }
         if (result < 0) {
             stopCapture();
-            return Status::failure("cannot start " + std::string(to_string(kind)) + " capture", result);
+            return MediaStatus::failure("cannot start " + std::string(to_string(kind)) + " capture", result);
         }
         return {};
     }
@@ -250,145 +242,124 @@ struct SipMediaGraph::Track final : MediaGraph {
     }
 };
 
-SipMediaGraph::SipMediaGraph(CallId id, std::string uri, MediaRuntimeConfig config,
-                             MediaSession::AudioCallbackProvider audio,
-                             MediaSession::VideoCallbackProvider video)
-    : output_(std::make_shared<Output>()), io_(std::make_shared<IOTransportGraph>()) {
-    output_->id = std::move(id);
-    output_->uri = std::move(uri);
-    output_->config = std::move(config);
-    output_->audio = std::move(audio);
-    output_->video = std::move(video);
+EndpointAVGraph::EndpointAVGraph(Config config)
+    : output_(std::make_shared<Output>(std::move(config))),
+      io_(std::make_shared<IOTransportGraph>()) {
+    AddPort(output_->audio);
+    AddPort(output_->video);
+    AddPort(output_->preview);
     AddNode(io_);
 }
 
-SipMediaGraph::~SipMediaGraph() {
-    suspend();
+EndpointAVGraph::~EndpointAVGraph() {
+    Suspend();
     // Stop and join the IO worker before releasing codecs and callback ports.
     RemoveNode(io_->id());
     io_.reset();
 }
 
-Status SipMediaGraph::bind(sdp::SdpMediaDescription& capability) {
+MediaStatus EndpointAVGraph::Bind(MediaType kind, Endpoints& local) {
+    if (running_ || (kind != MediaType::AUDIO && kind != MediaType::VIDEO) || bindings_.count(kind))
+        return MediaStatus::failure("invalid or duplicate media track");
     IOTransportGraph::UdpConfig config;
+    config.local.address = output_->config.bind_address;
     config.receive_type = MediaType::RTP;
     auto data = io_->RequestUdpPorts(config);
+    if (!data) return MediaStatus::failure("cannot bind RTP socket");
     config.receive_type = MediaType::RTCP;
     auto control = io_->RequestUdpPorts(config);
-    if (!data || !control) return Status::failure("cannot bind RTP/RTCP sockets");
-    auto track = std::make_shared<Track>(capability.kind, output_);
-    track->data = *data;
-    track->control = *control;
-    capability.transport.dataPort = data->local.port;
-    capability.transport.controlPort = control->local.port;
-    tracks_.push_back(track);
-    AddNode(track);
+    if (!control) {
+        io_->ReleasePorts(data->id);
+        return MediaStatus::failure("cannot bind RTCP socket");
+    }
+    local = {data->local, control->local};
+    bindings_.emplace(kind, Binding{std::move(*data), std::move(*control), nullptr});
     return {};
 }
 
-Status SipMediaGraph::connect(const sdp::SdpNegotiationResult& negotiated,
-                              const sdp::SdpSessionDescription& remote) {
-    if (!negotiated.status.ok) return negotiated.status;
-    bool accepted = false;
-    for (size_t i = 0; i < negotiated.description.media.size(); ++i) {
-        const auto& m = negotiated.description.media[i];
-        if (m.rejected) continue;
-        auto it = std::find_if(tracks_.begin(), tracks_.end(),
-                               [&](const auto& t) { return t->kind == m.kind; });
-        if (it == tracks_.end() || (*it)->connected)
-            return Status::failure("unsupported or duplicate SDP media section");
-        auto& track = **it;
-        accepted = true;
-        if (m.direction == MediaDirection::Inactive) {
-            track.connected = true;
-            continue;
-        }
-        const auto& transport = remote.media.at(i).transport;
-        if (transport.protocol != "RTP/AVP" && transport.protocol != "RTP/AVPF")
-            return Status::failure("unsupported RTP profile");
-        const auto address = transport.attributes.find("connectionAddress");
-        const auto& host = address == transport.attributes.end()
-            ? remote.connection.address : address->second;
-        // We advertise separate ports, so an optional mux offer falls back to RTP+1.
-        const auto rtcp = transport.controlPort
-            ? transport.controlPort : static_cast<uint16_t>(transport.dataPort + 1);
-        if (!io_->SetRemote(track.data.id, {host, transport.dataPort}) ||
-            !io_->SetRemote(track.control.id, {host, rtcp}))
-            return Status::failure("invalid remote RTP/RTCP endpoint");
-        auto status = track.configure(m);
+MediaStatus EndpointAVGraph::Connect(MediaType kind, const TrackConfig& config) {
+    auto it = bindings_.find(kind);
+    if (running_ || it == bindings_.end() || it->second.track)
+        return MediaStatus::failure("track unavailable for connection");
+    auto& binding = it->second;
+    auto track = std::make_shared<Track>(kind, output_);
+    if (config.direction != MediaDirection::Inactive) {
+        if (!io_->SetRemote(binding.data.id, config.remote.rtp) ||
+            !io_->SetRemote(binding.control.id, config.remote.rtcp))
+            return MediaStatus::failure("invalid remote RTP/RTCP endpoint");
+        auto status = track->configure(config, binding);
         if (!status.ok) return status;
     }
-    return accepted ? Status{} : Status::failure("no compatible media");
+    AddNode(track);
+    binding.track = std::move(track);
+    return {};
 }
 
-Status SipMediaGraph::start() {
+MediaStatus EndpointAVGraph::Start() {
     if (running_.exchange(true)) return {};
     output_->active = true;
-    for (const auto& track : tracks_) {
-        auto status = track->startCapture();
+    for (const auto& [kind, binding] : bindings_) {
+        if (!binding.track) continue;
+        auto status = binding.track->startCapture();
         if (!status.ok) {
-            suspend();
+            Suspend();
             return status;
         }
     }
     try {
         timer_ = std::thread([this] {
             while (running_) {
-                for (const auto& track : tracks_) track->rtp->Process();
+                for (const auto& [kind, binding] : bindings_) {
+                    if (binding.track) binding.track->rtp->Process();
+                }
                 std::this_thread::sleep_for(20ms);
             }
         });
     } catch (const std::system_error& error) {
-        suspend();
-        return Status::failure(error.what());
+        Suspend();
+        return MediaStatus::failure(error.what());
     }
     return {};
 }
 
-void SipMediaGraph::suspend() noexcept {
+void EndpointAVGraph::Suspend() noexcept {
     output_->active = false;
     running_ = false;
     if (timer_.joinable()) timer_.join();
-    for (const auto& track : tracks_) track->stopCapture();
-}
-
-Status SipMediaGraph::setSending(MediaKind kind, bool enabled) {
-    for (const auto& track : tracks_) {
-        if (track->kind != kind || !track->encoder) continue;
-        track->enabled = enabled;
-        if (!enabled) track->stopCapture();
-        else if (running_) {
-            auto result = track->startCapture();
-            if (!result.ok) track->enabled = false;
-            return result;
-        }
-        return {};
+    for (const auto& [kind, binding] : bindings_) {
+        if (binding.track) binding.track->stopCapture();
     }
-    return Status::failure("outgoing media track unavailable");
 }
 
-Status SipMediaGraph::setAudioMuted(bool muted) {
-    return setSending(MediaKind::AUDIO, !muted);
+MediaStatus EndpointAVGraph::SetSending(MediaType kind, bool enabled) {
+    auto it = bindings_.find(kind);
+    if (it == bindings_.end() || !it->second.track || !it->second.track->encoder)
+        return MediaStatus::failure("outgoing media track unavailable");
+    const auto& track = it->second.track;
+    track->enabled = enabled;
+    if (!enabled) track->stopCapture();
+    else if (running_) {
+        auto result = track->startCapture();
+        if (!result.ok) track->enabled = false;
+        return result;
+    }
+    return {};
 }
 
-Status SipMediaGraph::setVideoStopped(bool stopped) {
-    return setSending(MediaKind::VIDEO, !stopped);
-}
-
-MediaStats SipMediaGraph::stats() const {
-    MediaStats stats;
-    stats.packetsReceived = output_->received;
-    stats.bytesReceived = output_->bytes;
-    stats.audioFramesDecoded = output_->audioFrames;
-    stats.videoFramesDecoded = output_->videoFrames;
-    for (const auto& track : tracks_) {
-        if (auto sent = io_->GetSendStats(track->data.id)) {
-            stats.packetsSent += sent->sent_packets;
-            stats.bytesSent += sent->sent_bytes;
-            stats.sendErrors += sent->dropped_packets();
+EndpointAVGraph::Stats EndpointAVGraph::GetStats() const {
+    Stats stats;
+    stats.packets_received = output_->received;
+    stats.bytes_received = output_->bytes;
+    stats.audio_frames_decoded = output_->audioFrames;
+    stats.video_frames_decoded = output_->videoFrames;
+    for (const auto& [kind, binding] : bindings_) {
+        if (auto sent = io_->GetSendStats(binding.data.id)) {
+            stats.packets_sent += sent->sent_packets;
+            stats.bytes_sent += sent->sent_bytes;
+            stats.send_errors += sent->dropped_packets();
         }
     }
     return stats;
 }
 
-} // namespace iris::core
+} // namespace iris::media_graph

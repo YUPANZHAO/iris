@@ -40,7 +40,9 @@ target_link_libraries(iris_media_graph PRIVATE Boost::asio ${media_libraries})
 
 option(IRIS_MEDIA_GRAPH_RTP "Build the WebRTC RTP/RTCP transport graph" ON)
 if(IRIS_MEDIA_GRAPH_RTP)
-    target_sources(iris_media_graph PRIVATE graph/rtp_engine_graph.cpp)
+    target_sources(iris_media_graph PRIVATE
+        graph/rtp_engine_graph.cpp
+        graph/endpoint_av_graph.cpp)
     add_subdirectory(nodes/rtp)
 endif()
 

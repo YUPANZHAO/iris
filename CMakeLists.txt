@@ -50,7 +50,6 @@ add_library(iris STATIC
   src/core/account_manager.cpp
   src/core/call_manager.cpp
   src/core/media_session.cpp
-  src/core/sip_media_graph.cpp
   src/sdp/sdp.cpp
   src/core/runtime_impl.cpp
   src/core/task_dispatcher.cpp

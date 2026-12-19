@@ -2,9 +2,20 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <variant>
 
 namespace iris::media_graph {
+
+struct MediaStatus {
+    bool ok = true;
+    int code = 0;
+    std::string message;
+
+    static MediaStatus failure(std::string message, int code = -1) {
+        return MediaStatus{false, code, std::move(message)};
+    }
+};
 
 enum class MediaType {
     UNKNOW,

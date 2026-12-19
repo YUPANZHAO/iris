@@ -1,3 +1,37 @@
+# EndpointAVGraph
+
+`EndpointAVGraph` 组合采集、编解码、RTP/RTCP 和 UDP，支持一条音频轨道和一条视频轨道。
+启用 `IRIS_MEDIA_GRAPH_RTP` 后，只需链接 `iris_media_graph`。调用方提供媒体参数，图内自行驱动 RTP 定时器。
+
+下面用两个本地终端单向传输音频，省略错误处理。
+
+```cpp
+#include "graph/endpoint_av_graph.h"
+#include "tools/callback_port.h"
+
+using namespace iris::media_graph;
+
+EndpointAVGraph::Config config;
+config.bind_address = "127.0.0.1";
+config.audio_input = "null";
+EndpointAVGraph sender(config), receiver(config);
+EndpointAVGraph::Endpoints from, to;
+sender.Bind(MediaType::AUDIO, from);
+receiver.Bind(MediaType::AUDIO, to);
+RtpPayloadFormat opus{AudioCodec::Opus, 111, 48000, 2};
+sender.Connect(MediaType::AUDIO, {MediaDirection::SendOnly, opus, to});
+receiver.Connect(MediaType::AUDIO, {MediaDirection::RecvOnly, opus, from});
+auto sink = std::make_shared<CallbackPort>([](MediaPacketPtr pcm) { /* 播放 PCM */ });
+receiver.port("audio")->Link(sink);
+receiver.Start();
+sender.Start();
+```
+
+- 默认绑定 `0.0.0.0`。此时向对端提供本机可达的 IP 和 `Bind` 返回的端口号。
+- `Connect` 使用本地视角的方向。每条轨道只连接一次，`Inactive` 无需对端地址或编码参数。
+- `audio`、`video` 输出远端解码帧，`preview` 输出本地编码前的视频帧。调用方需持有下游端口，回调在媒体线程同步执行。
+- 串行调用生命周期接口。`SetSending` 独立控制一条轨道的采集和编码。`Suspend` 暂停整张图并保留端口，`Start` 可恢复。完整示例见 [endpoint_av_graph_test.cpp](../tests/endpoint_av_graph_test.cpp)。
+
 # IOTransportGraph
 
 `RequestUdpPorts` 每次绑定一个独立的 UDP 套接字，返回节点 ID、实际绑定地址 `local`、发送入口 `send_in` 和接收出口 `receive_out`。使用数字 IPv4 或 IPv6 地址，端口号填 0 可由系统分配。绑定失败或参数无效时返回 `std::nullopt`。

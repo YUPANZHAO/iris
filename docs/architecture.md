@@ -31,13 +31,18 @@ CallManager
             ├── PjCall
             └── MediaSession
                     ├── SDP 协商（src/sdp）
-                    └── SipMediaGraph
+                    └── EndpointAVGraph
                             ├── IOTransportGraph
                             ├── 音频 Track → Opus 与 RtpEngineGraph
                             └── 视频 Track → H.264 与 RtpEngineGraph
 ```
 
-`CallManager::calls_` 保存呼叫。每个 `MediaSession` 拥有一张正在使用的图。
+`CallManager::calls_` 保存呼叫。`MediaSession` 调用 `src/sdp` 解析和协商 SDP，
+把本地收发方向、载荷格式和对端 RTP/RTCP 地址交给 `EndpointAVGraph`。
+会话持有音频、视频和预览回调端口，给媒体帧补上呼叫 ID 和视频来源。
+终端图只依赖媒体库，可独立使用。
+
+每个 `MediaSession` 拥有一张正在使用的图。
 准备 re-INVITE 时，新图先绑定套接字并完成 SDP 协商。切换时先释放旧图的采集
 设备，新图启动失败时尝试恢复旧图。挂断会释放两张图。
 
@@ -55,8 +60,8 @@ CallManager
 | `nodes/render/` | Windows 音视频渲染节点 |
 | `nodes/udp/` | UDP 收发、发送队列和统计 |
 | `nodes/rtp/` | RTP 流节点、RTP/RTCP 会话和解包 |
-| `graph/` | `IOTransportGraph` 和 `RtpEngineGraph` |
-| `tools/` | 设备枚举、BGRA 转换、FFmpeg 编解码基类和 UUID 生成 |
+| `graph/` | `EndpointAVGraph`、`IOTransportGraph` 和 `RtpEngineGraph` |
+| `tools/` | 回调端口、设备枚举、BGRA 转换、FFmpeg 编解码基类和 UUID 生成 |
 | `tests/` | 测试、演示程序、`VideoAudioGraph` 和 `RtpLoopback` |
 
 传输图的端口、配置和接线示例见[媒体图说明](../iris-media-graph/graph/README.md)。
