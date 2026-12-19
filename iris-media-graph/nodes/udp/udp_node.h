@@ -4,11 +4,18 @@
 #include <chrono>
 #include <optional>
 
+namespace boost::asio {
+class io_context;
+}
+namespace boost::system {
+class error_code;
+}
+
 namespace iris::media_graph {
 
-class IOTransportGraph final : public MediaGraph {
+class UdpNode final : public MediaNode, public std::enable_shared_from_this<UdpNode> {
 public:
-    struct UdpConfig {
+    struct Config {
         UdpEndpoint local{"0.0.0.0", 0}; // Numeric IP. Zero selects a free port.
         std::optional<UdpEndpoint> remote; // Without a peer, receive from anyone.
         MediaType receive_type = MediaType::UDP; // UDP, RTP or RTCP.
@@ -34,26 +41,42 @@ public:
         }
     };
 
-    struct UdpPorts {
+    struct Ports {
         NodeId id;
         UdpEndpoint local;
         MediaPortPtr send_in, receive_out;
     };
 
-    IOTransportGraph();
-    ~IOTransportGraph() override;
+    UdpNode(boost::asio::io_context& io, Config config);
+    ~UdpNode() override;
 
-    // One socket per request. Each packet carries one complete datagram.
-    std::optional<UdpPorts> RequestUdpPorts(UdpConfig config);
-    // The peer is both the send destination and the accepted receive source.
-    bool SetRemote(const NodeId& id, UdpEndpoint remote);
-    std::optional<SendStats> GetSendStats(const NodeId& id);
-    bool ReleasePorts(const NodeId& id);
+    static bool IsDatagram(MediaType type);
+    std::optional<Ports> Open();
+    bool SetRemote(const UdpEndpoint& remote);
+    void Stop();
+    SendStats Stats();
+
+    Ports ports;
 
 private:
-    struct Runtime;
-    class UdpNode;
-    std::unique_ptr<Runtime> runtime_;
+    struct Input;
+    struct State;
+    using Clock = std::chrono::steady_clock;
+    using Error = boost::system::error_code;
+
+    void Remove(size_t index);
+    void Expire(size_t first, Clock::time_point now);
+    void Enqueue(MediaBufferPtr payload);
+    void SendNext();
+    void Sent(Error ec, size_t size);
+    void Receive();
+    void Received(Error ec, size_t size);
+
+    std::mutex mutex_;
+    std::unique_ptr<State> state_;
+    const Config config_;
+    SendStats stats_;
+    bool ipv6_ = false;
 };
 
 } // namespace iris::media_graph

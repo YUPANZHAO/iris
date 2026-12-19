@@ -5,8 +5,8 @@
 下面把同一进程里的两个 RTP 端口通过本机 UDP 回环连接。示例省略了错误处理。
 
 ```cpp
-#include "transport/io_transport_graph.h"
-#include "transport/rtp_engine_graph.h"
+#include "graph/io_transport_graph.h"
+#include "graph/rtp_engine_graph.h"
 
 using namespace iris::media_graph;
 

@@ -4,6 +4,8 @@
 
 namespace iris::media_graph {
 
+struct FFmpegCodec;
+
 // Every codec node processes "in" synchronously and delivers packets on "out".
 class FFmpegCodecNode : public MediaNode {
 public:
@@ -17,11 +19,8 @@ public:
     int last_error() const;
 
 protected:
-    struct Codec;
-    struct Encoder;
-    struct Decoder;
     explicit FFmpegCodecNode(const char* name);
-    int InitCodec(std::unique_ptr<Codec> codec);
+    int InitCodec(std::unique_ptr<FFmpegCodec> codec);
 
 private:
     struct InputPort;

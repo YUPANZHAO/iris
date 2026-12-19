@@ -8,7 +8,7 @@
 #include <future>
 #include <thread>
 
-#include "ffmpeg/ffmpeg_bgra_converter.h"
+#include "tools/ffmpeg_bgra_converter.h"
 
 namespace iris::media_graph {
 

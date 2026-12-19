@@ -1,7 +1,7 @@
 #pragma once
 
-#include "transport/io_transport_graph.h"
-#include "transport/rtp_engine_graph.h"
+#include "graph/io_transport_graph.h"
+#include "graph/rtp_engine_graph.h"
 
 #include <atomic>
 #include <chrono>

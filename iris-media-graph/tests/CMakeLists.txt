@@ -1,5 +1,5 @@
 # Redirect only device discovery and opening in the test build.
-add_library(capture_test_node OBJECT ../ffmpeg/ffmpeg_capture_node.cpp)
+add_library(capture_test_node OBJECT ../nodes/source/ffmpeg_capture_node.cpp)
 target_compile_definitions(capture_test_node PRIVATE
     av_find_input_format=TestFindInputFormat
     avformat_open_input=TestOpenInput)

@@ -1,4 +1,4 @@
-#include "ffmpeg/ffmpeg_capture_node.h"
+#include "nodes/source/ffmpeg_capture_node.h"
 #undef NDEBUG
 #include <cassert>
 #include <chrono>

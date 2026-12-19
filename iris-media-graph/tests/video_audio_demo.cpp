@@ -4,7 +4,7 @@
 #include <iostream>
 #include <string_view>
 
-#include "ffmpeg/device_query.h"
+#include "tools/device_query.h"
 
 using namespace iris::media_graph;
 

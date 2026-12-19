@@ -1,6 +1,6 @@
-#include "transport/io_transport_graph.h"
+#include "graph/io_transport_graph.h"
 #ifdef IRIS_MEDIA_GRAPH_RTP
-#include "transport/rtp_engine_graph.h"
+#include "graph/rtp_engine_graph.h"
 #endif
 
 #undef NDEBUG

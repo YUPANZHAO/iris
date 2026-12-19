@@ -1,6 +1,6 @@
 #include "callback_port.h"
-#include "ffmpeg/ffmpeg_bgra_converter.h"
-#include "ffmpeg/placeholder_node.h"
+#include "tools/ffmpeg_bgra_converter.h"
+#include "nodes/source/placeholder_node.h"
 
 #undef NDEBUG
 #include <cassert>

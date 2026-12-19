@@ -1,4 +1,4 @@
-#include "ffmpeg/ffmpeg_video_encode_node.h"
+#include "nodes/codec/ffmpeg_video_encode_node.h"
 
 #undef NDEBUG
 #include <cassert>

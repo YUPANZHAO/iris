@@ -1,7 +1,7 @@
 #pragma once
 
 #include "iris/types.h"
-#include "ffmpeg/device_query.h"
+#include "tools/device_query.h"
 #include "media_memory.h"
 
 #include <cstdint>

@@ -5,7 +5,7 @@ Iris 由三个明确层次组成：
 ```text
 include/iris/   公共 C++ API
 src/            SIP、Runtime、CallManager 和业务编排
-iris-media-graph/  媒体节点、RTP 和网络传输
+iris-media-graph/  媒体节点和媒体图
 ```
 
 ## Runtime
@@ -40,6 +40,26 @@ CallManager
 `CallManager::calls_` 保存呼叫。每个 `MediaSession` 拥有一张正在使用的图。
 准备 re-INVITE 时，新图先绑定套接字并完成 SDP 协商。切换时先释放旧图的采集
 设备，新图启动失败时尝试恢复旧图。挂断会释放两张图。
+
+## 媒体节点与图
+
+`iris-media-graph/` 根目录保留端口、节点和图的基类，以及共享的媒体类型和缓冲区。
+新增节点按功能放进 `nodes/`，节点专用的配置和类在对应节点头文件中定义。
+通用工具放在 `tools/`，可以脱离节点使用。图负责组装节点、连接端口和管理生命周期。
+生产代码中的图平铺在 `graph/`，仅供测试和演示使用的图放在 `tests/`。
+
+| 目录 | 内容 |
+| --- | --- |
+| `nodes/source/` | 音视频采集和占位源 |
+| `nodes/codec/` | 音视频编解码节点 |
+| `nodes/render/` | Windows 音视频渲染节点 |
+| `nodes/udp/` | UDP 收发、发送队列和统计 |
+| `nodes/rtp/` | RTP 流节点、RTP/RTCP 会话和解包 |
+| `graph/` | `IOTransportGraph` 和 `RtpEngineGraph` |
+| `tools/` | 设备枚举、BGRA 转换、FFmpeg 编解码基类和 UUID 生成 |
+| `tests/` | 测试、演示程序、`VideoAudioGraph` 和 `RtpLoopback` |
+
+传输图的端口、配置和接线示例见[媒体图说明](../iris-media-graph/graph/README.md)。
 
 ## 线程与端口
 

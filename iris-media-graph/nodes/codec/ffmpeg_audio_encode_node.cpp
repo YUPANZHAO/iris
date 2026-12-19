@@ -1,5 +1,5 @@
 #include "ffmpeg_audio_encode_node.h"
-#include "detail/codec.h"
+#include "tools/ffmpeg_codec.h"
 
 extern "C" {
 #include <libswresample/swresample.h>
@@ -7,7 +7,7 @@ extern "C" {
 
 namespace iris::media_graph {
 
-struct FFmpegAudioEncodeNode::AudioEncoder final : Encoder {
+struct FFmpegAudioEncodeNode::AudioEncoder final : FFmpegEncoder {
     Config config;
     SwrContext* converter = nullptr;
     AVSampleFormat input_format = AV_SAMPLE_FMT_NONE;
@@ -137,7 +137,7 @@ struct FFmpegAudioEncodeNode::AudioEncoder final : Encoder {
             int ret = Convert(nullptr, 0, packets);
             if (ret < 0) return ret;
         }
-        return Encoder::Drain(packets);
+        return FFmpegEncoder::Drain(packets);
     }
 
     MediaParams EncodedParams() const override {

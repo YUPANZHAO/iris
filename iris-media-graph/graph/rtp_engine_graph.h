@@ -1,6 +1,6 @@
 #pragma once
 
-#include "media_graph.h"
+#include "nodes/rtp/rtp_stream_node.h"
 #include <optional>
 #include <variant>
 
@@ -10,22 +10,8 @@ namespace iris::media_graph {
 // negotiates payload types and RTP clocks. No sockets or codec negotiation.
 class RtpEngineGraph final : public MediaGraph {
 public:
-    struct SendConfig {
-        uint32_t ssrc = 0;
-        int payload_type = -1;
-        size_t max_packet_size = 1200; // Includes the RTP header.
-        size_t history_packets = 512;   // Zero disables NACK retransmission.
-        int clock_rate = 0;            // Auto: G.711 sample rate, otherwise 90000.
-    };
-
-    struct ReceiveConfig {
-        uint32_t ssrc = 0;             // Remote source to accept.
-        int payload_type = -1;
-        uint32_t local_ssrc = 0;       // Zero generates a feedback SSRC.
-        int clock_rate = 0;            // Auto: G.711 8000, otherwise 90000.
-        bool nack = true;
-        bool learn_ssrc = false; // Bind to first matching RTP packet if SDP omitted SSRC.
-    };
+    using SendConfig = RtpStreamNode::SendConfig;
+    using ReceiveConfig = RtpStreamNode::ReceiveConfig;
 
     struct SendPorts {
         NodeId id;
@@ -61,8 +47,7 @@ private:
     std::unordered_map<int, RtpPayloadFormat> formats_{
         {0, {AudioCodec::PCMU, 0, 8000, 1}}, {8, {AudioCodec::PCMA, 8, 8000, 1}}};
 
-    class Stream;
-    void Register(const std::shared_ptr<Stream>& stream);
+    void Register(const std::shared_ptr<RtpStreamNode>& stream);
 };
 
 } // namespace iris::media_graph

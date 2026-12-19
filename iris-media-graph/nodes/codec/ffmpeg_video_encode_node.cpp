@@ -1,5 +1,5 @@
 #include "ffmpeg_video_encode_node.h"
-#include "detail/codec.h"
+#include "tools/ffmpeg_codec.h"
 
 #include <condition_variable>
 #include <future>
@@ -14,7 +14,7 @@ extern "C" {
 
 namespace iris::media_graph {
 
-struct FFmpegVideoEncodeNode::VideoEncoder final : Encoder {
+struct FFmpegVideoEncodeNode::VideoEncoder final : FFmpegEncoder {
     Config config;
     const AVCodec* codec = nullptr;
     AVFrame* source = av_frame_alloc();
@@ -152,7 +152,7 @@ struct FFmpegVideoEncodeNode::VideoEncoder final : Encoder {
     }
 
     int Drain(Packets& packets) override {
-        return Invoke([&] { return Encoder::Drain(packets); });
+        return Invoke([&] { return FFmpegEncoder::Drain(packets); });
     }
 
     int Encode(const MediaPacketPtr& input, Packets& packets) {

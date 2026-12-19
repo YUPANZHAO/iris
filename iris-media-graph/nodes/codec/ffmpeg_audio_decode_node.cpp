@@ -1,5 +1,5 @@
 #include "ffmpeg_audio_decode_node.h"
-#include "detail/codec.h"
+#include "tools/ffmpeg_codec.h"
 
 extern "C" {
 #include <libswresample/swresample.h>
@@ -7,7 +7,7 @@ extern "C" {
 
 namespace iris::media_graph {
 
-struct FFmpegAudioDecodeNode::AudioDecoder final : Decoder {
+struct FFmpegAudioDecodeNode::AudioDecoder final : FFmpegDecoder {
     Config config;
     SwrContext* converter = nullptr;
 

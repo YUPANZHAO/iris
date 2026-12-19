@@ -50,7 +50,7 @@ C++ 音频回调接收呼叫 ID 和 `const MediaPacket&`，视频回调在两者
 
 ```cpp
 #include "callback_port.h"
-#include "ffmpeg/placeholder_node.h"
+#include "nodes/source/placeholder_node.h"
 
 using namespace iris::media_graph;
 
@@ -68,4 +68,4 @@ source.Stop();
 每个 `PlaceholderNode` 实例独立运行一条轨道。音频实例连接 `audio` 端口，
 调用 `Run(AudioFrameParams{AudioSampleFormat::S16, 48000, 2, 960, false})`
 即可生成每帧 20 ms 的双声道静音。真实设备可通过
-`iris-media-graph/ffmpeg/device_query.h` 中的 `queryMediaDevices` 枚举。
+`iris-media-graph/tools/device_query.h` 中的 `queryMediaDevices` 枚举。

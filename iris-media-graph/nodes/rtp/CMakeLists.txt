@@ -1,14 +1,3 @@
-find_package(Boost CONFIG REQUIRED COMPONENTS asio)
-target_sources(iris_media_graph PRIVATE io_transport_graph.cpp)
-target_link_libraries(iris_media_graph PRIVATE Boost::asio)
-if(WIN32)
-    target_link_libraries(iris_media_graph PRIVATE ws2_32)
-endif()
-
-if(NOT IRIS_MEDIA_GRAPH_RTP)
-    return()
-endif()
-
 include(FetchContent)
 if(POLICY CMP0135)
     cmake_policy(SET CMP0135 NEW)
@@ -58,22 +47,21 @@ set(webrtc_sources
     ${rtp}/rtcp_packet/sender_report.cc
     ${rtp}/rtcp_packet/sdes.cc)
 
-set(transport_sources
-    ${CMAKE_CURRENT_SOURCE_DIR}/rtp_engine_graph.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/rtp_session.cpp
+set(rtp_sources
+    ${CMAKE_CURRENT_SOURCE_DIR}/rtp_stream_node.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/rtp_depacketize_node.cpp)
-target_sources(iris_media_graph PRIVATE ${transport_sources} ${webrtc_sources})
+target_sources(iris_media_graph PRIVATE ${rtp_sources} ${webrtc_sources})
 target_compile_features(iris_media_graph PRIVATE cxx_std_20)
 target_link_libraries(iris_media_graph PRIVATE absl::strings absl::inlined_vector)
 
-# Keep WebRTC's platform macros local to its sources and the transport code.
+# Keep WebRTC's platform macros local to its sources and the RTP nodes.
 set(webrtc_definitions RTC_DISABLE_LOGGING RTC_ENABLE_H265)
 if(WIN32)
     list(APPEND webrtc_definitions WEBRTC_WIN NOMINMAX WIN32_LEAN_AND_MEAN)
 else()
     list(APPEND webrtc_definitions WEBRTC_POSIX)
 endif()
-set_source_files_properties(${transport_sources} ${webrtc_sources}
+set_source_files_properties(${rtp_sources} ${webrtc_sources}
     TARGET_DIRECTORY iris_media_graph
     PROPERTIES
         INCLUDE_DIRECTORIES "${webrtc_SOURCE_DIR}"

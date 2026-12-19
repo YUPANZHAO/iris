@@ -1,5 +1,5 @@
 #include "ffmpeg_video_decode_node.h"
-#include "detail/codec.h"
+#include "tools/ffmpeg_codec.h"
 
 extern "C" {
 #include <libavutil/imgutils.h>
@@ -8,7 +8,7 @@ extern "C" {
 
 namespace iris::media_graph {
 
-struct FFmpegVideoDecodeNode::VideoDecoder final : Decoder {
+struct FFmpegVideoDecodeNode::VideoDecoder final : FFmpegDecoder {
     Config config;
     AVPixelFormat format;
     SwsContext* scale = nullptr;

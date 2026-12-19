@@ -1,7 +1,7 @@
 #include "iris/c_api.h"
 
 #include "iris/iris.h"
-#include "ffmpeg/ffmpeg_bgra_converter.h"
+#include "tools/ffmpeg_bgra_converter.h"
 
 #include <nlohmann/json.hpp>
 

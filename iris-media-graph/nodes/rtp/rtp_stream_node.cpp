@@ -1,4 +1,7 @@
-#include "rtp_session.h"
+#include "rtp_stream_node.h"
+#include "rtp_depacketize_node.h"
+
+#include "modules/rtp_rtcp/source/rtp_packet.h"
 
 #include "modules/rtp_rtcp/source/rtp_format_h264.h"
 #include "modules/rtp_rtcp/source/rtp_packetizer_h265.h"
@@ -10,10 +13,11 @@
 #include "modules/rtp_rtcp/source/rtcp_packet/sender_report.h"
 
 #include <cmath>
+#include <map>
 #include <random>
 #include <set>
 
-namespace iris::media_graph::detail {
+namespace iris::media_graph {
 using namespace std::chrono_literals;
 namespace rtcp = webrtc::rtcp;
 namespace {
@@ -24,7 +28,7 @@ uint32_t Ticks(int64_t us, int rate) {
          + static_cast<uint32_t>(std::llround((us % 1000000) * double(rate) / 1000000));
 }
 
-int64_t Micros(RtpSession::Clock::duration duration) {
+int64_t Micros(std::chrono::steady_clock::duration duration) {
     return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
 }
 
@@ -56,17 +60,17 @@ bool ParseControl(const MediaBuffer& wire, Visit visit) {
 
 } // namespace
 
-void RtpSession::Emit(MediaType type, MediaBufferPtr buffer) {
+void RtpStreamNode::RtpSession::Emit(MediaType type, MediaBufferPtr buffer) {
     output.push_back(std::make_shared<MediaPacket>(
         MediaPacket{type, DatagramParams{}, std::move(buffer)}));
 }
 
-RtpSender::RtpSender(RtpEngineGraph::SendConfig config)
+RtpStreamNode::RtpSender::RtpSender(SendConfig config)
     : config(config), clock_rate(config.clock_rate),
       sequence(static_cast<uint16_t>(std::random_device{}())),
       timestamp_base(std::random_device{}()) {}
 
-void RtpSender::Push(const MediaPacket& packet) {
+void RtpStreamNode::RtpSender::Push(const MediaPacket& packet) {
     const auto& data = *packet.payload;
     webrtc::RtpPacketToSend rtp(nullptr, config.max_packet_size);
     rtp.SetSsrc(config.ssrc);
@@ -127,7 +131,7 @@ void RtpSender::Push(const MediaPacket& packet) {
     }
 }
 
-void RtpSender::Send(webrtc::RtpPacket& packet) {
+void RtpStreamNode::RtpSender::Send(webrtc::RtpPacket& packet) {
     packet.SetSequenceNumber(sequence++);
     auto buffer = std::make_shared<MediaBuffer>(packet.data(), packet.size());
     if (config.history_packets) {
@@ -141,7 +145,7 @@ void RtpSender::Send(webrtc::RtpPacket& packet) {
     last_send = Clock::now();
 }
 
-void RtpSender::Control(const MediaBuffer& wire) {
+void RtpStreamNode::RtpSender::Control(const MediaBuffer& wire) {
     if (history.empty()) return;
     std::set<size_t> requests;
     if (!ParseControl(wire, [&](const rtcp::CommonHeader& header) {
@@ -166,7 +170,7 @@ void RtpSender::Control(const MediaBuffer& wire) {
     }
 }
 
-void RtpSender::Process(Time now) {
+void RtpStreamNode::RtpSender::Process(Time now) {
     if (!sent || now < next_report) return;
     rtcp::SenderReport report;
     report.SetSenderSsrc(config.ssrc);
@@ -178,7 +182,16 @@ void RtpSender::Process(Time now) {
     next_report = now + 1s;
 }
 
-void RtpReceiver::Push(const MediaPacket& packet) {
+struct RtpStreamNode::RtpReceiver::PacketQueue {
+    std::map<int64_t, webrtc::RtpPacket> packets;
+};
+
+RtpStreamNode::RtpReceiver::RtpReceiver(ReceiveConfig config)
+    : config(config), pending(std::make_unique<PacketQueue>()) {}
+
+RtpStreamNode::RtpReceiver::~RtpReceiver() = default;
+
+void RtpStreamNode::RtpReceiver::Push(const MediaPacket& packet) {
     const auto& wire = *packet.payload;
     webrtc::RtpPacket rtp;
     if (packet.type != MediaType::RTP || wire.size() > 65535 ||
@@ -192,10 +205,10 @@ void RtpReceiver::Push(const MediaPacket& packet) {
         first_seq = highest_seq = *next_seq;
     }
     const int64_t seq = *next_seq + static_cast<int16_t>(rtp.SequenceNumber() - *next_seq);
-    if (seq < *next_seq || pending.count(seq)) return;
+    if (seq < *next_seq || pending->packets.count(seq)) return;
     // Bound both queued data and NACK size on large sequence discontinuities.
     if (seq - *next_seq > 512) {
-        pending.clear();
+        pending->packets.clear();
         next_seq = seq;
     }
     const uint32_t delta = Ticks(Micros(now.time_since_epoch()), config.clock_rate)
@@ -205,13 +218,13 @@ void RtpReceiver::Push(const MediaPacket& packet) {
     transit = delta;
     ++received;
     highest_seq = std::max(highest_seq, seq);
-    pending.emplace(seq, std::move(rtp));
+    pending->packets.emplace(seq, std::move(rtp));
     Drain(now);
 }
 
-void RtpReceiver::Drain(Time now) {
-    while (!pending.empty()) {
-        auto it = pending.begin();
+void RtpStreamNode::RtpReceiver::Drain(Time now) {
+    while (!pending->packets.empty()) {
+        auto it = pending->packets.begin();
         if (it->first != *next_seq) {
             if (gap_since == Time{}) gap_since = next_nack = now;
             if (config.nack && now - gap_since < 200ms) {
@@ -232,15 +245,15 @@ void RtpReceiver::Drain(Time now) {
                 RtpPayloadParams{rtp.Timestamp(), rtp.Marker(), rtp.SequenceNumber()},
                 std::make_shared<MediaBuffer>(payload.data(), payload.size())}));
         }
-        pending.erase(it);
+        pending->packets.erase(it);
         ++*next_seq;
     }
 }
 
-void RtpReceiver::Nack() {
+void RtpStreamNode::RtpReceiver::Nack() {
     std::vector<uint16_t> lost;
-    for (auto seq = *next_seq; seq < pending.rbegin()->first; ++seq)
-        if (!pending.count(seq)) lost.push_back(static_cast<uint16_t>(seq));
+    for (auto seq = *next_seq; seq < pending->packets.rbegin()->first; ++seq)
+        if (!pending->packets.count(seq)) lost.push_back(static_cast<uint16_t>(seq));
     rtcp::Nack nack;
     nack.SetSenderSsrc(config.local_ssrc);
     nack.SetMediaSsrc(config.ssrc);
@@ -249,7 +262,7 @@ void RtpReceiver::Nack() {
     Emit(MediaType::RTCP, std::make_shared<MediaBuffer>(bytes.data(), bytes.size()));
 }
 
-void RtpReceiver::Control(const MediaBuffer& wire) {
+void RtpStreamNode::RtpReceiver::Control(const MediaBuffer& wire) {
     std::optional<uint32_t> sr;
     if (!ParseControl(wire, [&](const rtcp::CommonHeader& header) {
         if (header.type() != rtcp::SenderReport::kPacketType) return true;
@@ -265,8 +278,8 @@ void RtpReceiver::Control(const MediaBuffer& wire) {
     }
 }
 
-void RtpReceiver::Process(Time now) {
-    if (!pending.empty()) Drain(now);
+void RtpStreamNode::RtpReceiver::Process(Time now) {
+    if (!pending->packets.empty()) Drain(now);
     if (!received || now < next_report) return;
 
     const auto expected = highest_seq - first_seq + 1;
@@ -292,4 +305,78 @@ void RtpReceiver::Process(Time now) {
     next_report = now + 1s;
 }
 
-} // namespace iris::media_graph::detail
+struct RtpStreamNode::Input final : MediaPort {
+    std::weak_ptr<RtpStreamNode> owner;
+    bool control;
+
+    Input(const std::shared_ptr<RtpStreamNode>& owner, bool control)
+        : owner(owner), control(control) {}
+
+    void OnPacket(MediaPacketPtr packet) override {
+        if (!packet || !packet->payload || !packet->payload->size()) return;
+        if (auto stream = owner.lock()) stream->Run(packet.get(), control);
+    }
+};
+
+RtpStreamNode::RtpStreamNode(SendConfig config)
+    : MediaNode("RtpStream"), session(std::make_unique<RtpSender>(config)),
+      destination(output) {}
+
+RtpStreamNode::RtpStreamNode(ReceiveConfig config, std::unique_ptr<RtpDepacketizeNode> adapter)
+    : MediaNode("RtpStream"), session(std::make_unique<RtpReceiver>(config)),
+      depacketizer(std::move(adapter)) {
+    destination = depacketizer ? depacketizer->port("in") : output;
+    if (depacketizer) depacketizer->port("out")->Link(output);
+}
+
+RtpStreamNode::~RtpStreamNode() = default;
+
+void RtpStreamNode::Init(const std::shared_ptr<RtpStreamNode>& self) {
+    input = std::make_shared<Input>(self, false);
+    control = std::make_shared<Input>(self, true);
+    for (auto& port : AllPorts()) AddPort(port);
+}
+
+std::array<MediaPortPtr, 4> RtpStreamNode::AllPorts() const {
+    return {input, output, control, feedback};
+}
+
+void RtpStreamNode::Stop() {
+    std::lock_guard<std::mutex> lock(mutex);
+    session.reset();
+    destination.reset();
+    depacketizer.reset();
+}
+
+// One publisher preserves wire order. Release and synchronous feedback
+// from downstream must run outside both graph and session locks.
+void RtpStreamNode::Run(const MediaPacket* packet, bool rtcp) {
+    std::unique_lock<std::mutex> lock(mutex);
+    if (!session) return;
+    if (!packet) {
+        session->Process(RtpSession::Clock::now());
+    } else if (!rtcp) {
+        session->Push(*packet);
+    } else if (packet->type == MediaType::RTCP && packet->payload->size() <= 65535) {
+        session->Control(*packet->payload);
+    }
+    if (publishing) return;
+    publishing = true;
+    while (session && !session->output.empty()) {
+        auto out = std::move(session->output.front());
+        session->output.pop_front();
+        auto port = out->type == MediaType::RTCP ? feedback : destination;
+        lock.unlock();
+        try {
+            port->PushPacket(std::move(out));
+        } catch (...) {
+            lock.lock();
+            publishing = false;
+            throw;
+        }
+        lock.lock();
+    }
+    publishing = false;
+}
+
+} // namespace iris::media_graph

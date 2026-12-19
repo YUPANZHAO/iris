@@ -1,5 +1,5 @@
 #include "renderer.h"
-#include "ffmpeg/ffmpeg_bgra_converter.h"
+#include "tools/ffmpeg_bgra_converter.h"
 
 #include <algorithm>
 #include <atomic>

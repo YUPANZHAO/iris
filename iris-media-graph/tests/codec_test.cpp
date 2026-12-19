@@ -1,7 +1,7 @@
-#include "ffmpeg/ffmpeg_audio_decode_node.h"
-#include "ffmpeg/ffmpeg_audio_encode_node.h"
-#include "ffmpeg/ffmpeg_video_decode_node.h"
-#include "ffmpeg/ffmpeg_video_encode_node.h"
+#include "nodes/codec/ffmpeg_audio_decode_node.h"
+#include "nodes/codec/ffmpeg_audio_encode_node.h"
+#include "nodes/codec/ffmpeg_video_decode_node.h"
+#include "nodes/codec/ffmpeg_video_encode_node.h"
 
 #undef NDEBUG
 #include <cassert>

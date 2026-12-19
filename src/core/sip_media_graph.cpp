@@ -1,13 +1,12 @@
 #include "core/sip_media_graph.h"
 #include "callback_port.h"
-#include "ffmpeg/placeholder_node.h"
-
-#include "ffmpeg/ffmpeg_audio_decode_node.h"
-#include "ffmpeg/ffmpeg_audio_encode_node.h"
-#include "ffmpeg/ffmpeg_capture_node.h"
-#include "ffmpeg/ffmpeg_video_decode_node.h"
-#include "ffmpeg/ffmpeg_video_encode_node.h"
-#include "transport/rtp_engine_graph.h"
+#include "graph/rtp_engine_graph.h"
+#include "nodes/codec/ffmpeg_audio_decode_node.h"
+#include "nodes/codec/ffmpeg_audio_encode_node.h"
+#include "nodes/codec/ffmpeg_video_decode_node.h"
+#include "nodes/codec/ffmpeg_video_encode_node.h"
+#include "nodes/source/ffmpeg_capture_node.h"
+#include "nodes/source/placeholder_node.h"
 
 #include <algorithm>
 #include <chrono>

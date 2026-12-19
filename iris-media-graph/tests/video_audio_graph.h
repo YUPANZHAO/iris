@@ -1,12 +1,12 @@
 #pragma once
 
-#include "ffmpeg/ffmpeg_capture_node.h"
-#include "ffmpeg/ffmpeg_audio_decode_node.h"
-#include "ffmpeg/ffmpeg_audio_encode_node.h"
-#include "ffmpeg/ffmpeg_video_decode_node.h"
-#include "ffmpeg/ffmpeg_video_encode_node.h"
-#include "render/windows_audio_render_node.h"
-#include "render/windows_video_render_node.h"
+#include "nodes/codec/ffmpeg_audio_decode_node.h"
+#include "nodes/codec/ffmpeg_audio_encode_node.h"
+#include "nodes/codec/ffmpeg_video_decode_node.h"
+#include "nodes/codec/ffmpeg_video_encode_node.h"
+#include "nodes/render/windows_audio_render_node.h"
+#include "nodes/render/windows_video_render_node.h"
+#include "nodes/source/ffmpeg_capture_node.h"
 #ifdef IRIS_MEDIA_GRAPH_RTP
 #include "rtp_loopback.h"
 #endif
